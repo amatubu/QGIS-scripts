@@ -217,6 +217,12 @@ class IcProfileAlgorithm(QgsProcessingAlgorithm):
             for part in feature.geometry().asGeometryCollection():
                 vertices = part.asPolyline()
                 segments.append([part, node(vertices[0]), node(vertices[-1]), k])
+        # 2 つ以上の地物の端が集まる点(地物どうしのつなぎ目)
+        joints = defaultdict(set)
+        for _, a, b, k in segments:
+            joints[a].add(k)
+            joints[b].add(k)
+        joints = {n: ks for n, ks in joints.items() if len(ks) > 1}
         if not segments:
             raise QgsProcessingException('ランプの中心線がありません。')
 
@@ -339,13 +345,16 @@ class IcProfileAlgorithm(QgsProcessingAlgorithm):
         )
 
         # 中心線の地物ごとに拡幅して切り抜き、頂点にその中心線のいちばん近い位置の高さを与える
+        #   端は平らにし、地物どうしのつなぎ目だけ円を足して角の欠けをふさぐ
         #   (長い辺は途中でも高さが変わるように分割)
         area = QgsGeometry.unaryUnion([f.geometry() for f in clip.getFeatures()])
         for k, feature in enumerate(features):
             if feedback.isCanceled():
                 break
             own = [s for s in segments if s[3] == k]
-            geom = feature.geometry().buffer(buffer, 8, Qgis.EndCapStyle.Round, Qgis.JoinStyle.Round, 2).intersection(area)
+            geom = feature.geometry().buffer(buffer, 8, Qgis.EndCapStyle.Flat, Qgis.JoinStyle.Round, 2)
+            discs = [QgsGeometry.fromPointXY(points[n]).buffer(buffer, 8) for n, ks in joints.items() if k in ks]
+            geom = QgsGeometry.unaryUnion([geom] + discs).intersection(area)
             if geom.isEmpty():
                 continue
             geom = geom.densifyByDistance(step)
