@@ -325,7 +325,8 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
             run('model:川の処理', {
                 '': work('river_dissolved.shp'),
                 '2': value('river', 'buffer'),
-                '3': masks,
+                # 池と重なる部分も除く(陸地削りで池の高さと川の削りが両方かからないように)
+                '3': masks + ([out('pond.shp')] if 'pond' in parts else []),
                 '4': clip,
                 'dem': work('dem_sea0.tif'),
                 'river_result_': out('river.shp'),
