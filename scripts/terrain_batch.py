@@ -237,15 +237,8 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
             'OVERLAY': clip,
             'OUTPUT': out('sea.shp'),
         })
-        run('native:fieldcalculator', {
-            'INPUT': work('lake.shp'),
-            'FIELD_NAME': 'alti',
-            'FIELD_TYPE': 0,
-            'FORMULA': f'{lake_surface} - {value("lake", "cut_depth")}',
-            'OUTPUT': work('lake_alti.shp'),
-        })
         run('native:clip', {
-            'INPUT': work('lake_alti.shp'),
+            'INPUT': work('lake.shp'),
             'OVERLAY': clip,
             'OUTPUT': out('lake.shp'),
         })
@@ -325,6 +318,7 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
         })
 
         # 使った設定値を書き出す(Blender側の処理でも使う)
+        used['crs'] = crs
         for key in config['blender']:
             value('blender', key)
         with open(out('params.json'), 'w', encoding='utf-8') as f:

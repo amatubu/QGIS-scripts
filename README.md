@@ -20,7 +20,7 @@
 
 1. DEM タイルを結合し、設定の座標系・解像度に変換
 2. 湖底の標高(湖面標高 − 水深)を DEM に合成し、海などの NoData を 0 m にした DEM も作成
-3. 海・湖を切り抜き(湖には削った後の標高 `alti` を付与)
+3. 海・湖を切り抜き
 4. 池の処理 → 川の処理 → 鉄道の処理(経路点)
 5. 陸地削り処理 → `body_full.tif`
 6. Blender 用に間引き → `body.tif`
@@ -76,13 +76,19 @@ route_points = "railway_route"
 buffer = "=N26"
 length = "=N27"
 
-[blender]                    # Blender での厚みづけに使う値(params.json に書き出すだけ)
-height_scale = "=B12"
-river_extrude = "=B42"
-river_lower = "=B45"
+[blender]                    # Blender での厚みづけ・書き出しに使う値(params.json に書き出す)
+height_scale = "=B12"        # 高さ強調(倍)
+base_z = "=E15"              # 土台の底面の高さ(高さ強調後)
+river_extrude = "=B42"       # 厚み
+river_lower = "=B45"         # 下げる幅
 pond_extrude = "=F42"
 pond_lower = "=F45"
-railway_extrude = "=N36"
+lake_extrude = "=B42"
+lake_lower = "=B45"
+sea_extrude = "=B42"
+sea_lower = "=B45"
+railway_extrude = "=N36"     # 地表から上に乗せる厚み
+export_scale = "=G5"         # STL 書き出しスケール
 ```
 
 - レイヤは、プロジェクトのレイヤパネルに表示される名前か、`terrain.toml` のフォルダからの相対パス(`river.gpkg|layername=river` など)で指定します。
@@ -102,6 +108,31 @@ railway_extrude = "=N36"
 | `params.json` | 使った設定値の一覧 |
 
 途中のファイルは出力フォルダの `work` に置かれます。
+
+### params.json
+
+一括処理で使った設定値を、`"セクション.キー": 値` の形で書き出したものです。Excel のセルを参照した値は、読み込んだ数値になります。
+
+```json
+{
+  "lake.surface": 129.0,
+  "river.buffer": 23.0,
+  "river.cut_depth": 20.0,
+  "crs": "EPSG:6679",
+  "blender.height_scale": 2.0,
+  "blender.base_z": -200.0,
+  "blender.river_extrude": 40.0,
+  "blender.river_lower": 16.0,
+  "blender.railway_extrude": 32.0,
+  "blender.export_scale": 0.01
+}
+```
+
+- `terrain.toml` の `[lake]` `[river]` などの数値は、QGIS の処理で使った値の記録です(Blender 側では `lake.surface` だけを使います)。
+- `crs` は処理した座標系です。
+- `blender.*` は `terrain.toml` の `[blender]` の値で、QGIS では使わず、そのまま書き出します。
+
+`params.json` を [blender-scripts](https://github.com/amatubu/blender-scripts) の `terrain_batch.py` に渡すと、同じフォルダの出力を読み込んで厚みをつけ、パーツごとの STL を書き出します。
 
 ## 鉄道の経路点
 
