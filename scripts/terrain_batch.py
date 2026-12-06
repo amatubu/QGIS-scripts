@@ -92,7 +92,7 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
             '<b>【出力】</b><br>'
             'body.tif（Blender用に間引いた地形）、body_full.tif（間引く前）、params.json（使った設定値の一覧）と、'
             '設定ファイルにある項目の Shapefile(lake、sea、pond、river、highway、ic、road、railway_black、railway_white、trail)<br>'
-            '道路・鉄道・散策路が重なるところは、高速道路 > IC > 道路 > 鉄道 > 散策路 の順に優先します。<br>'
+            '道路・鉄道・散策路が重なるところは、高速道路 > IC > 道路 > 鉄道 > 散策路 の順に優先します(道路は IC と同じ色なので、IC と重なる部分も残します)。<br>'
             '設定ファイルに blender_app と blender_script を書くと、続けて Blender で厚みをつけ、パーツごとの STL を書き出します。<br>'
             '途中のファイルは出力フォルダの work に置かれます。'
         )
@@ -406,7 +406,7 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
                 raise QgsProcessingException('[ic] を使うときは [highway] も指定してください。')
             feedback.setProgressText('ICの処理')
             height_scale = value('blender', 'height_scale')
-            # 中心線ごとに別のポリゴンにし、高速道路とは重ねたままにする(高速道路の下をくぐる部分は高速道路に隠れる)
+            # 中心線ごとに別のポリゴンにし、高速道路と重なる部分は除く
             run('script:icprofile', {
                 'LINES': reproject(layer(config['ic']['layer'], '[ic] layer'), 'ic_src.shp'),
                 'BUFFER': value('ic', 'buffer'),
@@ -419,12 +419,15 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
                 'ROAD_THICKNESS': value('blender', 'road_extrude') / height_scale,
                 'OUTPUT': out('ic.shp'),
             })
-            covered.append(out('ic.shp'))
             parts.append('ic')
 
         if 'road' in config:
             feedback.setProgressText('道路の処理')
             drape(road_area('road', flat=False)[1], 'road')
+
+        # 道路は IC と同じ色で作るので削らず、鉄道・散策路からは IC の部分を除く
+        if 'ic' in config:
+            covered.append(out('ic.shp'))
 
         if 'railway' in config:
             feedback.setProgressText('鉄道の処理')

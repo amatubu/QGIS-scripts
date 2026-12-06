@@ -26,6 +26,8 @@ SNAP = 2.0
 JUNCTION_MARGIN = 40.0
 # 線の端からこの距離(m)より近い交差は、接続とみなして立体交差にしない
 END_MARGIN = 3.0
+# 高速道路と隣り合うところで、高さの上限を置く間隔(m)
+SIDE_STEP = 10.0
 
 
 # クラス定義 (プロセシングフレームワークを継承)
@@ -76,11 +78,13 @@ class IcProfileAlgorithm(QgsProcessingAlgorithm):
             '・高速道路の中心線につながる端は、高速道路と同じ高さ<br>'
             '・行き止まりの端(一般道につながる端)は、上面が一般道の上面(地面+道路の厚み)<br>'
             '・ほかのランプの途中につながる端は、そこで合流する<br>'
-            '・高速道路の中心線と交わるところは高速道路の下をくぐり、上面を高速道路の上面より道路の厚みだけ低くする<br>'
+            '・高速道路と隣り合うところは、上面を高速道路の上面より高くしない<br>'
+            '・高速道路の中心線と交わるところは高速道路の下をくぐり、上面を高速道路の底(上面より IC の厚みだけ低い高さ)まで下げる<br>'
             '・一般道の中心線と交わるところは一般道の上を越え、上面を一般道の上面より道路の厚みだけ高くする<br>'
             '・高速道路から行き止まりの端へ進む向きに、一度下げた高さには戻らない<br>'
             '中心線の地物ごとに別のポリゴンにし、各頂点にはその中心線のいちばん近い位置の高さを与えます。'
-            'ランプの横断方向は水平になり、並んで走るランプは重なったまま、それぞれの高さになります。<br><br>'
+            'ランプの横断方向は水平になり、並んで走るランプは重なったまま、それぞれの高さになります。'
+            '高速道路のポリゴンと重なる部分は除きます。<br><br>'
             '<b>【留意事項】</b><br>'
             '出力の高さはランプの底(上面 − ICの厚み)です。厚みは Blender で上に押し出してつけ、底面は地形まで下ろします。'
             '高速道路のポリゴンは「道路の縦断をなだらかにするツール」の出力を使います。'
@@ -217,12 +221,12 @@ class IcProfileAlgorithm(QgsProcessingAlgorithm):
             for part in feature.geometry().asGeometryCollection():
                 vertices = part.asPolyline()
                 segments.append([part, node(vertices[0]), node(vertices[-1]), k])
-        # 2 つ以上の地物の端が集まる点(地物どうしのつなぎ目)
+        # 地物どうしのつなぎ目と、高速道路につながる端(あとで円を足して、角の欠けや高速道路とのすき間をふさぐ)
         joints = defaultdict(set)
         for _, a, b, k in segments:
             joints[a].add(k)
             joints[b].add(k)
-        joints = {n: ks for n, ks in joints.items() if len(ks) > 1}
+        joints = {n: ks for n, ks in joints.items() if len(ks) > 1 or near_highway(points[n])}
         if not segments:
             raise QgsProcessingException('ランプの中心線がありません。')
 
@@ -258,6 +262,15 @@ class IcProfileAlgorithm(QgsProcessingAlgorithm):
                     t = g.lineLocatePoint(QgsGeometry.fromPointXY(q))
                     if END_MARGIN < t < g.length() - END_MARGIN and all(j.distance(QgsGeometry.fromPointXY(q)) > JUNCTION_MARGIN for j in junctions):
                         crossings.append((q, kind))
+        # 高速道路と隣り合うところは、上面を高速道路の上面より高くしない
+        highway_area = QgsGeometry.unaryUnion(highway_geoms)
+        for g, _, _, _ in segments:
+            t = SIDE_STEP
+            while t < g.length() - END_MARGIN:
+                p = g.interpolate(t)
+                if p.distance(highway_area) < buffer:
+                    crossings.append((p.asPoint(), 'beside'))
+                t += SIDE_STEP
         limits = {}
         for q, kind in crossings:
             p = QgsGeometry.fromPointXY(q)
@@ -266,9 +279,20 @@ class IcProfileAlgorithm(QgsProcessingAlgorithm):
             n = len(points) - 1
             split(segment, segment[0].lineLocatePoint(p), n)
             if kind == 'under':
-                limits[n] = (kind, highway_height(q) - road_thickness)
+                limits[n] = (kind, highway_height(q) - thickness)
+            elif kind == 'beside':
+                limits[n] = (kind, highway_height(q))
             else:
                 limits[n] = (kind, ground(q) + 2 * road_thickness - thickness)
+        # くぐるところのそばで高速道路と隣り合う点(合流点など)も、くぐる高さまで下げる(高速道路の両側で高さをそろえる)
+        unders = [(QgsGeometry.fromPointXY(points[n]), h) for n, (kind, h) in limits.items() if kind == 'under']
+        for n, p in enumerate(points):
+            g = QgsGeometry.fromPointXY(p)
+            if near_highway(p) or g.distance(highway_area) >= buffer or limits.get(n, ('',))[0] == 'over':
+                continue
+            for u, h in unders:
+                if g.distance(u) < 2 * buffer and (n not in limits or limits[n][1] > h):
+                    limits[n] = ('under', h)
 
         # 高さを決める点: 高速道路につながる端は高速道路の高さ、行き止まりの端は上面が一般道の上面
         degree = Counter(n for s in segments for n in s[1:3])
@@ -329,12 +353,15 @@ class IcProfileAlgorithm(QgsProcessingAlgorithm):
             return heights
 
         # 制限を破る点はその制限の高さに決め、なくなったら上り返す点を 1 つずつ手前の高さに決めて解き直す
+        #   上限で決めた点は、上り返すならさらに下げる(端と下限で決めた点は動かさない)
+        locked = set(fixed)
         while True:
             heights = solve()
             bad = [(n, h) for n, (kind, h) in limits.items()
-                   if n not in fixed and (heights[n] > h if kind == 'under' else heights[n] < h)]
+                   if n not in fixed and (heights[n] < h if kind == 'over' else heights[n] > h)]
+            locked.update(n for n, _ in bad if limits[n][0] == 'over')
             if not bad:
-                bad = [(v, heights[u]) for u, v in downhill if v not in fixed and heights[v] > heights[u] + 1e-6][:1]
+                bad = [(v, heights[u]) for u, v in downhill if v not in locked and heights[v] > heights[u] + 1e-6][:1]
             if not bad:
                 break
             fixed.update(bad)
@@ -345,9 +372,10 @@ class IcProfileAlgorithm(QgsProcessingAlgorithm):
         )
 
         # 中心線の地物ごとに拡幅して切り抜き、頂点にその中心線のいちばん近い位置の高さを与える
-        #   端は平らにし、地物どうしのつなぎ目だけ円を足して角の欠けをふさぐ
+        #   端は平らにし、地物どうしのつなぎ目と高速道路につながる端だけ円を足す
         #   (長い辺は途中でも高さが変わるように分割)
-        area = QgsGeometry.unaryUnion([f.geometry() for f in clip.getFeatures()])
+        #   高速道路と重なる部分は除く(スライサーでどちらかが途切れたり、上にかぶったりしないように)
+        area = QgsGeometry.unaryUnion([f.geometry() for f in clip.getFeatures()]).difference(QgsGeometry.unaryUnion(highway_geoms))
         for k, feature in enumerate(features):
             if feedback.isCanceled():
                 break
