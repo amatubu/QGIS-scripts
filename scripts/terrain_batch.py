@@ -1,4 +1,5 @@
 # 必要なモジュールのインポート
+import glob
 import json
 import os
 import re
@@ -76,6 +77,9 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
             '<b>【概要】</b><br>'
             '設定ファイル(terrain.toml)に従って、DEMの結合から陸地削りまでを順に実行し、'
             'Blenderに読み込むGeoTIFFとShapefileを出力フォルダに書き出します。<br><br>'
+            '<b>【レイヤの指定】</b><br>'
+            '設定ファイルのレイヤは、プロジェクトのレイヤパネルに表示される名前か、設定ファイルのフォルダからの相対パスで指定します。'
+            'ベクタレイヤはすべて設定ファイルの座標系(crs)に変換してから処理します。<br><br>'
             '<b>【設定値】</b><br>'
             '設定ファイルで "=B26" のように書いた値は、サイズ計算用のExcelのセルから読み込みます。'
             'Excelで値を変えたら保存してから実行してください。<br><br>'
@@ -109,6 +113,17 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
         # 設定ファイルのフォルダからの相対パスを絶対パスにする(|layername=... はそのまま残す)
         def path(p):
             return os.path.join(base_dir, p)
+
+        # レイヤ名(レイヤパネルに表示される名前)で探し、なければファイルのパスとして扱う
+        project = context.project()
+
+        def layer(name, label):
+            found = project.mapLayersByName(name) if project else []
+            if found:
+                return found[0]
+            if not os.path.exists(path(name).split('|')[0]):
+                raise QgsProcessingException(f'{label} のレイヤ「{name}」がプロジェクトにもフォルダにもありません。')
+            return path(name)
 
         # "=B26" はExcelのセルの値、それ以外は数値として返す
         cells = read_excel_values(path(config['excel']))
@@ -145,15 +160,26 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
             return processing.run(alg, params, context=step_context, feedback=feedback, is_child_algorithm=True)
 
         crs = config['crs']
-        clip = path(config['clip'])
+
+        # ベクタレイヤを設定ファイルの座標系にそろえる
+        def reproject(source, name):
+            run('native:reprojectlayer', {'INPUT': source, 'TARGET_CRS': crs, 'OUTPUT': work(name)})
+            return work(name)
+
+        clip = reproject(layer(config['clip'], 'clip'), 'clip.shp')
         clip_extent = QgsVectorLayer(clip, 'clip', 'ogr').extent()
         extent = f'{clip_extent.xMinimum()},{clip_extent.xMaximum()},{clip_extent.yMinimum()},{clip_extent.yMaximum()} [{crs}]'
 
         # 1. DEMのタイルを結合し、投影座標系に変換
         feedback.setProgressText('DEMの結合')
         resolution = config['dem']['resolution']
+        # タイルは "*-10mB.tif" のようなパターンでも指定できる
+        tiles = sorted(t for pattern in config['dem']['tiles'] for t in glob.glob(path(pattern)))
+        if not tiles:
+            raise QgsProcessingException(f'[dem] tiles に一致するファイルがありません: {config["dem"]["tiles"]}')
+        feedback.pushInfo(f'DEMタイル: {len(tiles)} 個')
         run('gdal:buildvirtualraster', {
-            'INPUT': [path(p) for p in config['dem']['tiles']],
+            'INPUT': tiles,
             'SEPARATE': False,
             'OUTPUT': work('dem.vrt'),
         })
@@ -170,13 +196,13 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
         # 2. 湖底の標高(湖面標高 - 水深)をDEMに合成し、海などのNoDataを0にした版も作る
         feedback.setProgressText('湖の水深の合成')
         run('native:dissolve', {
-            'INPUT': path(config['lake']['layer']),
+            'INPUT': reproject(layer(config['lake']['layer'], '[lake] layer'), 'lake_src.shp'),
             'SEPARATE_DISJOINT': True,
             'OUTPUT': work('lake.shp'),
         })
         lake_surface = value('lake', 'surface')
         run('gdal:cliprasterbymasklayer', {
-            'INPUT': path(config['lake']['depth_raster']),
+            'INPUT': layer(config['lake']['depth_raster'], '[lake] depth_raster'),
             'MASK': work('lake.shp'),
             'CROP_TO_CUTLINE': True,
             'NODATA': -9999,
@@ -205,8 +231,9 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
 
         # 3. 海と湖のポリゴン
         feedback.setProgressText('海・湖')
+        sea = reproject(layer(config['sea']['layer'], '[sea] layer'), 'sea_src.shp')
         run('native:clip', {
-            'INPUT': path(config['sea']['layer']),
+            'INPUT': sea,
             'OVERLAY': clip,
             'OUTPUT': out('sea.shp'),
         })
@@ -222,12 +249,12 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
             'OVERLAY': clip,
             'OUTPUT': out('lake.shp'),
         })
-        masks = [work('lake.shp'), path(config['sea']['layer'])]
+        masks = [work('lake.shp'), sea]
 
         # 4. 池
         feedback.setProgressText('池の処理')
         run('native:dissolve', {
-            'INPUT': path(config['pond']['layer']),
+            'INPUT': layer(config['pond']['layer'], '[pond] layer'),
             'SEPARATE_DISJOINT': True,
             'OUTPUT': work('pond_dissolved.shp'),
         })
@@ -244,7 +271,7 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
         # 5. 川
         feedback.setProgressText('川の処理')
         run('native:dissolve', {
-            'INPUT': path(config['river']['layer']),
+            'INPUT': layer(config['river']['layer'], '[river] layer'),
             'SEPARATE_DISJOINT': True,
             'OUTPUT': work('river_dissolved.shp'),
         })
@@ -260,12 +287,12 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
         # 6. 鉄道
         feedback.setProgressText('鉄道の処理')
         run('model:鉄道の処理（経路点）', {
-            '': path(config['railway']['layer']),
+            '': layer(config['railway']['layer'], '[railway] layer'),
             '2': value('railway', 'buffer'),
             '3': value('railway', 'length'),
             '4': clip,
             'dem': work('dem_sea0.tif'),
-            'route_points': path(config['railway']['route_points']),
+            'route_points': layer(config['railway']['route_points'], '[railway] route_points'),
             'railway_black_': out('railway_black.shp'),
             'railway_white_': out('railway_white.shp'),
         })

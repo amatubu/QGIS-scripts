@@ -1,0 +1,145 @@
+# QGIS-scripts
+
+地形の3Dプリント模型を作るための QGIS のモデルとスクリプトです。
+基盤地図情報の DEM・水域(WA)・鉄道中心線(RailCL)などから、Blender(BlenderGIS)で読み込む地形の GeoTIFF と、川・池・湖・海・鉄道の Shapefile を作ります。
+
+## インストール
+
+フォルダ構成は QGIS のプロファイルの `processing` フォルダと同じです。中身をそれぞれコピーし、QGIS を再起動します。
+
+| リポジトリ | コピー先(macOS) |
+|---|---|
+| `models/` | `~/Library/Application Support/QGIS/QGIS3/profiles/default/processing/models/` |
+| `scripts/` | `~/Library/Application Support/QGIS/QGIS3/profiles/default/processing/scripts/` |
+
+モデルはプロセシングツールボックスの「モデル」、スクリプトは「スクリプト」→「Custom Polygon Tools」に表示されます。
+
+## 一括処理 (terrain_batch.py)
+
+設定ファイル `terrain.toml` に従って、DEM の結合から Blender 用の地形の間引きまでを順に実行します。
+
+1. DEM タイルを結合し、設定の座標系・解像度に変換
+2. 湖底の標高(湖面標高 − 水深)を DEM に合成し、海などの NoData を 0 m にした DEM も作成
+3. 海・湖を切り抜き(湖には削った後の標高 `alti` を付与)
+4. 池の処理 → 川の処理 → 鉄道の処理(経路点)
+5. 陸地削り処理 → `body_full.tif`
+6. Blender 用に間引き → `body.tif`
+
+### 実行方法
+
+QGIS でプロジェクトを開き、ツールボックスの「地形模型の一括処理 (Terrain Batch)」を実行して `terrain.toml` を選びます。
+
+ターミナルからも実行できます。モデルが「プロジェクトの座標系」に再投影するので、プロジェクトの指定が必要です。
+
+```bash
+/Applications/QGIS.app/Contents/MacOS/qgis_process run script:terrainbatch --PROJECT_PATH=/path/to/project.qgz --CONFIG=/path/to/terrain.toml
+```
+
+ターミナルから実行する場合、保存していない一時レイヤは使えません。gpkg などに保存したレイヤを指定してください。
+
+### terrain.toml
+
+```toml
+excel = "サイズ計算用.xlsx"   # 設定値を読む Excel
+crs = "EPSG:6679"            # 処理する座標系(平面直角座標系)
+out_dir = "out"              # 出力フォルダ
+clip = "clip_rect"           # 模型の範囲のポリゴン
+
+[dem]
+tiles = ["*-10mB.tif"]       # DEM の GeoTIFF。* で複数ファイルをまとめて指定できる
+resolution = 10              # 処理する解像度(m)
+blender_resolution = 20      # Blender 用に間引いた解像度(m)
+
+[lake]
+layer = "lake_onuma_original"
+depth_raster = "oonuma-konuma-dem-2025_ras"   # 水深のラスタ
+surface = "=J14"             # 湖面標高
+cut_depth = "=R36"
+
+[sea]
+layer = "sea_original"
+cut_depth = "=R42"
+
+[river]
+layer = "river_original"
+buffer = "=B26"              # 拡幅(片側)
+cut_depth = "=B36"
+
+[pond]
+layer = "pond_original"
+buffer = "=F26"
+cut_depth = "=F36"
+
+[railway]
+layer = "rail_all_xy"        # 鉄道中心線(type 属性あり)
+route_points = "railway_route"
+buffer = "=N26"
+length = "=N27"
+
+[blender]                    # Blender での厚みづけに使う値(params.json に書き出すだけ)
+height_scale = "=B12"
+river_extrude = "=B42"
+river_lower = "=B45"
+pond_extrude = "=F42"
+pond_lower = "=F45"
+railway_extrude = "=N36"
+```
+
+- レイヤは、プロジェクトのレイヤパネルに表示される名前か、`terrain.toml` のフォルダからの相対パス(`river.gpkg|layername=river` など)で指定します。
+- ベクタレイヤは `crs` の座標系に変換してから処理するので、元の座標系は問いません。
+- `"=B26"` のように書いた値は、Excel の最初のシートのセルの値を読みます。読むのは Excel で最後に保存したときの計算結果なので、値を変えたら保存してから実行します。数値もそのまま書けます。
+- 川・池・湖・海のレイヤは、WA などから手作業で分けて用意します。
+
+### 出力
+
+| ファイル | 内容 |
+|---|---|
+| `body.tif` | Blender 用に間引いた地形 |
+| `body_full.tif` | 間引く前の地形 |
+| `river.shp` / `pond.shp` | 川・池(高さ付き) |
+| `lake.shp` / `sea.shp` | 湖・海 |
+| `railway_black.shp` / `railway_white.shp` | 鉄道のパーツ(白黒交互、高さ付き) |
+| `params.json` | 使った設定値の一覧 |
+
+途中のファイルは出力フォルダの `work` に置かれます。
+
+## 鉄道の経路点
+
+「鉄道の処理(経路点)」と「鉄道ルートの縞分割ツール」は、経路点のレイヤを使って鉄道中心線から経路を取り出します。
+
+- 点のレイヤに文字列の `route` フィールドを作り、経路ごとに同じ値を入れた点を、始点・(経由点)・終点の順に作ります。点は地物IDの順にたどります。
+- 経路は経路点を通る最短経路です。複線や引き込み線は経路に入らない限り自動的に除かれます。別の線を通ってしまうときは経由点を足します。
+- 始点・終点を模型の範囲の外に置くと、範囲の端まで確実に経路が通ります。
+- 経路どうしが重なる部分は、地物IDの小さい点の経路を優先し、後の経路から除きます。並走していて先の経路の脇に細く残る部分も除きます。
+  - 本線と線路を共用して分岐する経路は、後にします。始点は分岐点の付近の本線上に置いてかまいません。
+  - 分岐してすぐトンネルに入る経路は、始点をそのトンネルの中に置きます。
+  - 他の経路の上を横切る経路は、先にします。
+- 区切りはトンネルの中も含めた距離で数えるので、トンネルの先でも白黒の交互が続きます。トンネル部分のパーツは出力されません。
+
+## モデル
+
+モデルの最初の入力は、名前が空(`''`)のパラメータになっています。
+
+| モデル | 入力 | 出力 | 内容 |
+|---|---|---|---|
+| 川の処理 | 元データ(川)、バッファ幅、マスクレイヤ(海・湖など)、クリップレイヤ、DEM | `river_result_` | 再投影 → 拡幅 → 切り抜き → マスクとの差分 → DEM で高さ付け → 穴の分割と結合 |
+| 池の処理 | 元データ(池)、バッファ幅、マスクレイヤ、クリップレイヤ、DEM、`pond_cut_depth` | `pond_final_` | 再投影 → 拡幅 → 池の範囲の最低標高から削る深さを引いた値を `alti_set` に設定 → マスクとの差分 → 切り抜き |
+| 海・湖の処理 | 元データ(海・湖)、標高、クリップレイヤ | `sea_lake_result_` | 融合 → 切り抜き → Z 値を設定 |
+| 道路の処理 | 元データ(道路)、バッファ幅、クリップレイヤ、DEM | `road_final_` | 再投影 → 拡幅 → DEM で高さ付け → 切り抜き |
+| 鉄道の処理 | 元データ(鉄道)、バッファ幅、区分長さ、クリップレイヤ、DEM | `railway_black_` / `railway_white_` | 線を区分長さで分割し、交互にグループ分けして拡幅。複線・トンネルなどは事前に手作業で整理する |
+| 鉄道の処理（経路点） | 元データ(鉄道)、バッファ幅、区分長さ、クリップレイヤ、DEM、`route_points` | `railway_black_` / `railway_white_` | 経路点から経路を取り出して縞分割(鉄道ルートの縞分割ツール)→ DEM で高さ付け → 切り抜き |
+| 陸地削り処理 | DEM、クリップレイヤ、川・池・湖・海のレイヤと削る深さ | `_dem_result` | DEM を切り抜き、NoData を 0 m で埋める。川・湖はその深さだけ下げ、海は −深さ、池は属性(`alti_set`)の標高にする。指定のないレイヤは飛ばす |
+| 細い川の整理 | 川、幅 | `_result` | 穴を削除し、幅の分だけ縮めてから戻して、細い部分を除く |
+| 等高線・標高点からDEMメッシュ生成 | 等高線、標高点、メッシュ幅、生成範囲 | `_dem_result` | 等高線をスムージング・高密度化して頂点を取り、標高点と合わせて線形補間で DEM を作る。標高は `alti` 属性 |
+| 水深線・水深点からDEMメッシュ生成 | 水深線、水深点、メッシュ幅、生成範囲、切り抜き範囲 | `dem_result_` | 上と同じ方法で湖底などの DEM を作り、切り抜く |
+
+## スクリプト
+
+| スクリプト | 内容 |
+|---|---|
+| `terrain_batch.py` | 地形模型の一括処理。上記参照 |
+| `rail_stripe_splitter.py` | 鉄道ルートの縞分割ツール。鉄道中心線と経路点から経路を取り出し、区分長さごとに区切って幅をつけたポリゴンを出力する。`order` は経路の始点からの番号、`group_id` は `order` を 2 で割った余り |
+| `manhattan_hole_splitter.py` | 階段状に穴を分割するツール。穴あきポリゴンを、穴の重心どうしを結ぶ水平・垂直の階段状の線で分割する(BlenderGIS で穴あきポリゴンを正しく読み込むため) |
+| `hole_aware_dissolve.py` | 穴を保護する条件付き隣接結合ツール。分割されたポリゴンを、穴ができない範囲で結合して数を減らす |
+
+`manhattan_hole_splitter.py` と `hole_aware_dissolve.py` の出力に高さ(Z)が付いていると、BlenderGIS での読み込み時に面が乱れることがあります。その場合は「Separate objects」を有効にして読み込み、Blender で結合(Cmd-J)します。
