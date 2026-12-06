@@ -83,6 +83,9 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
             '<b>【レイヤの指定】</b><br>'
             '設定ファイルのレイヤは、プロジェクトのレイヤパネルに表示される名前か、設定ファイルのフォルダからの相対パスで指定します。'
             'ベクタレイヤはすべて設定ファイルの座標系(crs)に変換してから処理します。<br><br>'
+            '<b>【DEM】</b><br>'
+            '[dem] tiles には GeoTIFF か基盤地図情報の zip・xml を指定します。zip・xml は QuickDEM4JP で変換します。'
+            '重なるところは先に書いたパターンのタイルを優先します。<br><br>'
             '<b>【設定値】</b><br>'
             '設定ファイルで "=B26" のように書いた値は、サイズ計算用のExcelのセルから読み込みます。'
             'Excelで値を変えたら保存してから実行してください。<br><br>'
@@ -178,13 +181,25 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
         # 1. DEMのタイルを結合し、投影座標系に変換
         feedback.setProgressText('DEMの結合')
         resolution = config['dem']['resolution']
-        # タイルは "*-10mB.tif" のようなパターンでも指定できる
-        tiles = sorted(t for pattern in config['dem']['tiles'] for t in glob.glob(path(pattern)))
+        # タイルは "*-10mB.tif" のようなパターンでも指定でき、重なるところは先に書いたパターンのタイルを優先する
+        # 基盤地図情報の zip・xml は QuickDEM4JP で GeoTIFF に変換する(変換済みで zip より新しければ使い回す)
+        tiles = []
+        for pattern in config['dem']['tiles']:
+            found = sorted(glob.glob(path(pattern)))
+            feedback.pushInfo(f'DEMタイル {pattern}: {len(found)} 個')
+            for tile in found:
+                if tile.endswith(('.zip', '.xml')):
+                    tif = work(os.path.splitext(os.path.basename(tile))[0] + '.tif')
+                    if not os.path.exists(tif) or os.path.getmtime(tif) < os.path.getmtime(tile):
+                        run('quickdemforjp:quickdemforjp', {'INPUT': tile, 'OUTPUT_GEOTIFF': tif})
+                    tile = tif
+                tiles.append(tile)
         if not tiles:
             raise QgsProcessingException(f'[dem] tiles に一致するファイルがありません: {config["dem"]["tiles"]}')
-        feedback.pushInfo(f'DEMタイル: {len(tiles)} 個')
+        # VRT は後に並べたタイルが上になり、NoData の部分は下のタイルが見える
         run('gdal:buildvirtualraster', {
-            'INPUT': tiles,
+            'INPUT': tiles[::-1],
+            'RESOLUTION': 1,
             'SEPARATE': False,
             'OUTPUT': work('dem.vrt'),
         })

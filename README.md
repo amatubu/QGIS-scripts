@@ -18,7 +18,7 @@
 
 設定ファイル `terrain.toml` に従って、DEM の結合から Blender 用の地形の間引きまでを順に実行します。
 
-1. DEM タイルを結合し、設定の座標系・解像度に変換
+1. DEM タイルを結合し(基盤地図情報の zip・xml は GeoTIFF に変換)、設定の座標系・解像度に変換
 2. 湖底の標高(湖面標高 − 水深)を DEM に合成し、海などの NoData を 0 m にした DEM も作成
 3. 海・湖を切り抜き
 4. 池の処理 → 川の処理
@@ -64,7 +64,7 @@ blender_app = "/Applications/Blender.app/Contents/MacOS/Blender"
 blender_script = "../blender_scripts/terrain_batch.py"
 
 [dem]
-tiles = ["*-10mB.tif"]       # DEM の GeoTIFF。* で複数ファイルをまとめて指定できる
+tiles = ["*-10mB.tif"]       # DEM の GeoTIFF か基盤地図情報の zip・xml。* で複数ファイルをまとめて指定できる
 resolution = 10              # 処理する解像度(m)
 blender_resolution = 20      # Blender 用に間引いた解像度(m)
 
@@ -128,6 +128,8 @@ export_scale = "=G5"         # STL 書き出しスケール
 
 - レイヤは、プロジェクトのレイヤパネルに表示される名前か、`terrain.toml` のフォルダからの相対パス(`river.gpkg|layername=river` など)で指定します。
 - ベクタレイヤは `crs` の座標系に変換してから処理するので、元の座標系は問いません。
+- `tiles` に基盤地図情報の DEM の zip・xml を書くと、QuickDEM4JP で GeoTIFF に変換して `work` に置きます(変換済みで zip より新しければ使い回す)。QuickDEM4JP プラグインが必要です。
+- `tiles` のパターンが重なるところは、先に書いたパターンを優先し、そのタイルの NoData の部分だけ後のパターンで埋めます。たとえば `tiles = ["DEM/*DEM5A*.zip", "DEM/*DEM10B*.zip"]` なら、5A(航空レーザ)のあるところは 5A、ないところは 10B を使います。
 - DEM は `clip` より少し(半ピクセル以上)広い範囲が必要です。DEM が `clip` とちょうど同じ範囲しかないときは、`clip` を1ピクセル内側にします。
 - `"=B26"` のように書いた値は、`excel` の最初のシートのセルの値を読みます。読むのは Excel で最後に保存したときの計算結果なので、値を変えたら保存してから実行します。数値もそのまま書けます。
 - 川・池・湖・海のレイヤは、WA などから手作業で分けて用意します。道路は種類ごとにレイヤを分けます。

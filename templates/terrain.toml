@@ -14,7 +14,8 @@ blender_app = "/Applications/Blender.app/Contents/MacOS/Blender"
 blender_script = "../blender_scripts/terrain_batch.py"
 
 [dem]
-# 基盤地図情報DEMをGeoTIFFにしたもの(QuickDEM4JPの出力)。* で複数ファイルをまとめて指定できる
+# DEM の GeoTIFF か基盤地図情報の zip・xml(QuickDEM4JP で変換)。* で複数ファイルをまとめて指定できる
+# 重なるところは先に書いたパターンを優先する(例: ["*DEM5A*.zip", "*DEM10B*.zip"] なら 5A のないところだけ 10B)
 tiles = ["*-10mB.tif"]
 resolution = 10
 # Blender用に間引いた解像度(m)
