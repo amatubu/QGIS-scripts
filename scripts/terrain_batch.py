@@ -3,6 +3,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import tomllib
 import zipfile
@@ -13,6 +14,7 @@ from qgis.core import (
     QgsProcessingContext,
     QgsProcessingException,
     QgsProcessingParameterFile,
+    QgsRasterLayer,
     QgsVectorLayer,
 )
 import processing
@@ -195,6 +197,9 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
             'EXTRA': f'-tr {resolution} {resolution} -tap',
             'OUTPUT': work('dem.tif'),
         })
+        # 範囲の端の頂点に高さをつけられるよう、DEM は clip より半ピクセル以上広くないといけない
+        if not QgsRasterLayer(work('dem.tif')).extent().contains(clip_extent.buffered(resolution / 2)):
+            raise QgsProcessingException('DEM が clip の範囲を覆っていません。clip を DEM の内側にしてください。')
 
         # 2. 湖底の標高(湖面標高 - 水深)をDEMに合成し、海などのNoDataを0にした版も作る
         parts = []
@@ -208,27 +213,37 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
                 'OUTPUT': work('lake.shp'),
             })
             lake_surface = value('lake', 'surface')
-            run('gdal:cliprasterbymasklayer', {
-                'INPUT': layer(config['lake']['depth_raster'], '[lake] depth_raster'),
-                'MASK': work('lake.shp'),
-                'CROP_TO_CUTLINE': True,
-                'NODATA': -9999,
-                'OUTPUT': work('lake_depth.tif'),
-            })
-            run('gdal:rastercalculator', {
-                'INPUT_A': work('lake_depth.tif'),
-                'BAND_A': 1,
-                'FORMULA': f'{lake_surface}-A',
-                'NO_DATA': -9999,
-                'OUTPUT': work('lake_height.tif'),
-            })
-            run('gdal:merge', {
-                'INPUT': [work('dem.tif'), work('lake_height.tif')],
-                'DATA_TYPE': 5,
-                'NODATA_INPUT': -9999,
-                'NODATA_OUTPUT': -9999,
-                'OUTPUT': work('dem_lake.tif'),
-            })
+            if 'depth_raster' in config['lake']:
+                run('gdal:cliprasterbymasklayer', {
+                    'INPUT': layer(config['lake']['depth_raster'], '[lake] depth_raster'),
+                    'MASK': work('lake.shp'),
+                    'CROP_TO_CUTLINE': True,
+                    'NODATA': -9999,
+                    'OUTPUT': work('lake_depth.tif'),
+                })
+                run('gdal:rastercalculator', {
+                    'INPUT_A': work('lake_depth.tif'),
+                    'BAND_A': 1,
+                    'FORMULA': f'{lake_surface}-A',
+                    'NO_DATA': -9999,
+                    'OUTPUT': work('lake_height.tif'),
+                })
+                run('gdal:merge', {
+                    'INPUT': [work('dem.tif'), work('lake_height.tif')],
+                    'DATA_TYPE': 5,
+                    'NODATA_INPUT': -9999,
+                    'NODATA_OUTPUT': -9999,
+                    'OUTPUT': work('dem_lake.tif'),
+                })
+            else:
+                # 水深がないときは、湖を湖面標高の平らな面にする
+                shutil.copyfile(work('dem.tif'), work('dem_lake.tif'))
+                run('gdal:rasterize_over_fixed_value', {
+                    'INPUT': work('lake.shp'),
+                    'INPUT_RASTER': work('dem_lake.tif'),
+                    'BURN': lake_surface,
+                    'ADD': False,
+                })
             dem_lake = work('dem_lake.tif')
             run('native:clip', {
                 'INPUT': work('lake.shp'),

@@ -139,7 +139,10 @@ class RoadProfileAlgorithm(QgsProcessingAlgorithm):
             distances = np.append(np.arange(0.0, part.length(), step), part.length())
             heights = np.full(len(distances), np.nan)
             for i, d in enumerate(distances):
-                value, ok = provider.sample(to_dem.transform(part.interpolate(d).asPoint()), 1)
+                point = to_dem.transform(part.interpolate(d).asPoint())
+                if not dem.extent().contains(point):
+                    continue
+                value, ok = provider.sample(point, 1)
                 if ok:
                     heights[i] = value
             valid = ~np.isnan(heights)
