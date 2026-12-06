@@ -47,6 +47,11 @@ buffer = "=J31"
 window = 300          # 谷を埋める幅(m)。これより狭い谷は埋める
 smooth = 30           # なだらかにする幅(m)
 
+# IC のランプ(中心線)。高速道路の中心線につながる端は高速道路の高さ、行き止まりの端は一般道の高さにする
+[ic]
+layer = "ic_line"
+buffer = "=J26"            # 一般道と同じ幅
+
 [road]
 layer = "road_line"
 buffer = "=J26"

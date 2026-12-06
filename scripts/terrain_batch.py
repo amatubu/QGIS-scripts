@@ -91,8 +91,8 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
             'Excelで値を変えたら保存してから実行してください。<br><br>'
             '<b>【出力】</b><br>'
             'body.tif（Blender用に間引いた地形）、body_full.tif（間引く前）、params.json（使った設定値の一覧）と、'
-            '設定ファイルにある項目の Shapefile(lake、sea、pond、river、highway、road、railway_black、railway_white、trail)<br>'
-            '道路・鉄道・散策路が重なるところは、高速道路 > 道路 > 鉄道 > 散策路 の順に優先します。<br>'
+            '設定ファイルにある項目の Shapefile(lake、sea、pond、river、highway、ic、road、railway_black、railway_white、trail)<br>'
+            '道路・鉄道・散策路が重なるところは、高速道路 > IC > 道路 > 鉄道 > 散策路 の順に優先します。<br>'
             '設定ファイルに blender_app と blender_script を書くと、続けて Blender で厚みをつけ、パーツごとの STL を書き出します。<br>'
             '途中のファイルは出力フォルダの work に置かれます。'
         )
@@ -333,7 +333,7 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
             })
             parts.append('river')
 
-        # 6. 道路・鉄道・散策路(高速 > 道路 > 鉄道 > 散策路 の順に優先し、重なる部分は優先するほうに残す)
+        # 6. 道路・鉄道・散策路(高速 > IC > 道路 > 鉄道 > 散策路 の順に優先し、重なる部分は優先するほうに残す)
         covered = []
 
         # 線を拡幅して切り抜き、優先するものと重なる部分を除く
@@ -398,6 +398,28 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
                 'OUTPUT': out('highway.shp'),
             })
             parts.append('highway')
+
+        # IC のランプ: 高速道路から一般道へ下りていく高さをつける(厚みは高速道路と同じ)
+        if 'ic' in config:
+            if 'highway' not in config:
+                raise QgsProcessingException('[ic] を使うときは [highway] も指定してください。')
+            feedback.setProgressText('ICの処理')
+            height_scale = value('blender', 'height_scale')
+            # 中心線ごとに別のポリゴンにし、高速道路とは重ねたままにする(高速道路の下をくぐる部分は高速道路に隠れる)
+            run('script:icprofile', {
+                'LINES': reproject(layer(config['ic']['layer'], '[ic] layer'), 'ic_src.shp'),
+                'BUFFER': value('ic', 'buffer'),
+                'CLIP': clip,
+                'HIGHWAY_LINES': work('highway_src.shp'),
+                'HIGHWAY': out('highway.shp'),
+                'ROADS': reproject(layer(config['road']['layer'], '[road] layer'), 'road_src.shp') if 'road' in config else None,
+                'DEM': work('dem_sea0.tif'),
+                'THICKNESS': value('blender', 'highway_extrude') / height_scale,
+                'ROAD_THICKNESS': value('blender', 'road_extrude') / height_scale,
+                'OUTPUT': out('ic.shp'),
+            })
+            covered.append(out('ic.shp'))
+            parts.append('ic')
 
         if 'road' in config:
             feedback.setProgressText('道路の処理')
