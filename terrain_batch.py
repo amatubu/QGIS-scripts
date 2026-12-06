@@ -1,0 +1,308 @@
+# 必要なモジュールのインポート
+import json
+import os
+import re
+import tomllib
+import zipfile
+import xml.etree.ElementTree as ET
+from qgis.PyQt.QtCore import QCoreApplication
+from qgis.core import (
+    QgsProcessingAlgorithm,
+    QgsProcessingContext,
+    QgsProcessingException,
+    QgsProcessingParameterFile,
+    QgsVectorLayer,
+)
+import processing
+
+
+# Excel ファイル(xlsx)の最初のシートから、数値セルの値を {セル番地: 値} の辞書で返す
+#   値は Excel で最後に保存したときの計算結果
+def read_excel_values(path):
+    ns = {
+        'm': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main',
+        'r': 'http://schemas.openxmlformats.org/officeDocument/2006/relationships',
+        'rel': 'http://schemas.openxmlformats.org/package/2006/relationships',
+    }
+    with zipfile.ZipFile(path) as z:
+        # 最初のシートのファイル名をブックの定義から調べる
+        workbook = ET.fromstring(z.read('xl/workbook.xml'))
+        rel_id = workbook.find('m:sheets/m:sheet', ns).get('{%s}id' % ns['r'])
+        rels = ET.fromstring(z.read('xl/_rels/workbook.xml.rels'))
+        target = next(r.get('Target') for r in rels.findall('rel:Relationship', ns) if r.get('Id') == rel_id)
+        sheet = ET.fromstring(z.read('xl/' + target.lstrip('/').removeprefix('xl/')))
+
+    values = {}
+    for cell in sheet.iter('{%s}c' % ns['m']):
+        v = cell.find('m:v', ns)
+        # 文字列(s, str, inlineStr)・エラー(e)・真偽値(b)は除く
+        if v is not None and cell.get('t') in (None, 'n'):
+            values[cell.get('r')] = float(v.text)
+    return values
+
+
+# クラス定義 (プロセシングフレームワークを継承)
+class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
+    # パラメータに使用するID
+    CONFIG = 'CONFIG'
+
+    # 多言語対応
+    def tr(self, string):
+        return QCoreApplication.translate('Processing', string)
+
+    # インスタンス生成
+    def createInstance(self):
+        return TerrainBatchAlgorithm()
+
+    # モジュール名(ユニークID)の定義
+    def name(self):
+        return 'terrainbatch'
+
+    # ツールボックスに表示される名称の定義
+    def displayName(self):
+        return self.tr('地形模型の一括処理 (Terrain Batch)')
+
+    # ツールが属するグループの名称
+    def group(self):
+        return self.tr('Custom Polygon Tools')
+
+    # ツールが属するグループのID
+    def groupId(self):
+        return 'custompolygontools'
+
+    # ツールの説明(ツール実行時、右側に表示されるヘルプ)
+    def shortHelpString(self):
+        return self.tr(
+            '<b>【概要】</b><br>'
+            '設定ファイル(terrain.toml)に従って、DEMの結合から陸地削りまでを順に実行し、'
+            'Blenderに読み込むGeoTIFFとShapefileを出力フォルダに書き出します。<br><br>'
+            '<b>【設定値】</b><br>'
+            '設定ファイルで "=B26" のように書いた値は、サイズ計算用のExcelのセルから読み込みます。'
+            'Excelで値を変えたら保存してから実行してください。<br><br>'
+            '<b>【出力】</b><br>'
+            'body.tif（Blender用に間引いた地形）、body_full.tif（間引く前）、river.shp、pond.shp、lake.shp、sea.shp、'
+            'railway_black.shp、railway_white.shp、params.json（使った設定値の一覧）<br>'
+            '途中のファイルは出力フォルダの work に置かれます。'
+        )
+
+    # ツールの概要(ツールチップとして表示される)
+    def shortDescription(self):
+        return self.tr('設定ファイルとExcelの値で、QGISの処理を一括実行します')
+
+    # ツール実行画面の初期化(入力パラメータの指定)
+    def initAlgorithm(self, config=None):
+        self.addParameter(
+            QgsProcessingParameterFile(
+                self.CONFIG,
+                self.tr('設定ファイル (terrain.toml)'),
+                extension='toml'
+            )
+        )
+
+    # 処理アルゴリズムの定義
+    def processAlgorithm(self, parameters, context, feedback):
+        config_path = self.parameterAsFile(parameters, self.CONFIG, context)
+        base_dir = os.path.dirname(config_path)
+        with open(config_path, 'rb') as f:
+            config = tomllib.load(f)
+
+        # 設定ファイルのフォルダからの相対パスを絶対パスにする(|layername=... はそのまま残す)
+        def path(p):
+            return os.path.join(base_dir, p)
+
+        # "=B26" はExcelのセルの値、それ以外は数値として返す
+        cells = read_excel_values(path(config['excel']))
+        used = {}
+
+        def value(section, key):
+            v = config[section][key]
+            if isinstance(v, str) and v.startswith('='):
+                cell = v[1:]
+                if cell not in cells:
+                    raise QgsProcessingException(f'[{section}] {key} の Excel セル {cell} に数値がありません。')
+                v = cells[cell]
+            used[f'{section}.{key}'] = v
+            return v
+
+        out_dir = path(config['out_dir'])
+        work_dir = os.path.join(out_dir, 'work')
+        os.makedirs(work_dir, exist_ok=True)
+
+        def out(name):
+            return os.path.join(out_dir, name)
+
+        def work(name):
+            return os.path.join(work_dir, name)
+
+        def run(alg, params):
+            if feedback.isCanceled():
+                raise QgsProcessingException('キャンセルされました。')
+            feedback.pushInfo(f'--- {alg}')
+            # 名前が空の入力('')を持つモデルを同じコンテクストで続けて実行すると、
+            # 最初の値が使い回されるため、処理ごとにコンテクストを分ける
+            step_context = QgsProcessingContext()
+            step_context.copyThreadSafeSettings(context)
+            return processing.run(alg, params, context=step_context, feedback=feedback, is_child_algorithm=True)
+
+        crs = config['crs']
+        clip = path(config['clip'])
+        clip_extent = QgsVectorLayer(clip, 'clip', 'ogr').extent()
+        extent = f'{clip_extent.xMinimum()},{clip_extent.xMaximum()},{clip_extent.yMinimum()},{clip_extent.yMaximum()} [{crs}]'
+
+        # 1. DEMのタイルを結合し、投影座標系に変換
+        feedback.setProgressText('DEMの結合')
+        resolution = config['dem']['resolution']
+        run('gdal:buildvirtualraster', {
+            'INPUT': [path(p) for p in config['dem']['tiles']],
+            'SEPARATE': False,
+            'OUTPUT': work('dem.vrt'),
+        })
+        run('gdal:warpreproject', {
+            'INPUT': work('dem.vrt'),
+            'TARGET_CRS': crs,
+            'RESAMPLING': 1,
+            'NODATA': -9999,
+            'DATA_TYPE': 0,
+            'EXTRA': f'-tr {resolution} {resolution} -tap',
+            'OUTPUT': work('dem.tif'),
+        })
+
+        # 2. 湖底の標高(湖面標高 - 水深)をDEMに合成し、海などのNoDataを0にした版も作る
+        feedback.setProgressText('湖の水深の合成')
+        run('native:dissolve', {
+            'INPUT': path(config['lake']['layer']),
+            'SEPARATE_DISJOINT': True,
+            'OUTPUT': work('lake.shp'),
+        })
+        lake_surface = value('lake', 'surface')
+        run('gdal:cliprasterbymasklayer', {
+            'INPUT': path(config['lake']['depth_raster']),
+            'MASK': work('lake.shp'),
+            'CROP_TO_CUTLINE': True,
+            'NODATA': -9999,
+            'OUTPUT': work('lake_depth.tif'),
+        })
+        run('gdal:rastercalculator', {
+            'INPUT_A': work('lake_depth.tif'),
+            'BAND_A': 1,
+            'FORMULA': f'{lake_surface}-A',
+            'NO_DATA': -9999,
+            'OUTPUT': work('lake_height.tif'),
+        })
+        run('gdal:merge', {
+            'INPUT': [work('dem.tif'), work('lake_height.tif')],
+            'DATA_TYPE': 5,
+            'NODATA_INPUT': -9999,
+            'NODATA_OUTPUT': -9999,
+            'OUTPUT': work('dem_lake.tif'),
+        })
+        run('native:fillnodata', {
+            'INPUT': work('dem_lake.tif'),
+            'BAND': 1,
+            'FILL_VALUE': 0,
+            'OUTPUT': work('dem_sea0.tif'),
+        })
+
+        # 3. 海と湖のポリゴン
+        feedback.setProgressText('海・湖')
+        run('native:clip', {
+            'INPUT': path(config['sea']['layer']),
+            'OVERLAY': clip,
+            'OUTPUT': out('sea.shp'),
+        })
+        run('native:fieldcalculator', {
+            'INPUT': work('lake.shp'),
+            'FIELD_NAME': 'alti',
+            'FIELD_TYPE': 0,
+            'FORMULA': f'{lake_surface} - {value("lake", "cut_depth")}',
+            'OUTPUT': work('lake_alti.shp'),
+        })
+        run('native:clip', {
+            'INPUT': work('lake_alti.shp'),
+            'OVERLAY': clip,
+            'OUTPUT': out('lake.shp'),
+        })
+        masks = [work('lake.shp'), path(config['sea']['layer'])]
+
+        # 4. 池
+        feedback.setProgressText('池の処理')
+        run('native:dissolve', {
+            'INPUT': path(config['pond']['layer']),
+            'SEPARATE_DISJOINT': True,
+            'OUTPUT': work('pond_dissolved.shp'),
+        })
+        run('model:池の処理', {
+            '': work('pond_dissolved.shp'),
+            '2': value('pond', 'buffer'),
+            '3': masks,
+            '4': clip,
+            'dem': work('dem.tif'),
+            'pond_cut_depth': value('pond', 'cut_depth'),
+            'pond_final_': out('pond.shp'),
+        })
+
+        # 5. 川
+        feedback.setProgressText('川の処理')
+        run('native:dissolve', {
+            'INPUT': path(config['river']['layer']),
+            'SEPARATE_DISJOINT': True,
+            'OUTPUT': work('river_dissolved.shp'),
+        })
+        run('model:川の処理', {
+            '': work('river_dissolved.shp'),
+            '2': value('river', 'buffer'),
+            '3': masks,
+            '4': clip,
+            'dem': work('dem_sea0.tif'),
+            'river_result_': out('river.shp'),
+        })
+
+        # 6. 鉄道
+        feedback.setProgressText('鉄道の処理')
+        run('model:鉄道の処理（経路点）', {
+            '': path(config['railway']['layer']),
+            '2': value('railway', 'buffer'),
+            '3': value('railway', 'length'),
+            '4': clip,
+            'dem': work('dem_sea0.tif'),
+            'route_points': path(config['railway']['route_points']),
+            'railway_black_': out('railway_black.shp'),
+            'railway_white_': out('railway_white.shp'),
+        })
+
+        # 7. 陸地削り
+        feedback.setProgressText('陸地削り')
+        run('model:陸地削り処理', {
+            'dem': work('dem_lake.tif'),
+            'clip_layer': clip,
+            'river_layer': out('river.shp'),
+            'river_depth': value('river', 'cut_depth'),
+            'pond_layer': out('pond.shp'),
+            'pond_depth_field_name': 'alti_set',
+            'lake_layer': out('lake.shp'),
+            'lake_depth': value('lake', 'cut_depth'),
+            'sea_layer': out('sea.shp'),
+            'sea_depth': value('sea', 'cut_depth'),
+            '_dem_result': out('body_full.tif'),
+        })
+
+        # 8. Blender用に地形を間引く(切り抜き範囲にぴったり合わせる)
+        feedback.setProgressText('地形の間引き')
+        blender_resolution = config['dem']['blender_resolution']
+        run('gdal:warpreproject', {
+            'INPUT': out('body_full.tif'),
+            'RESAMPLING': 5,
+            'TARGET_EXTENT': extent,
+            'TARGET_RESOLUTION': blender_resolution,
+            'OUTPUT': out('body.tif'),
+        })
+
+        # 使った設定値を書き出す(Blender側の処理でも使う)
+        for key in config['blender']:
+            value('blender', key)
+        with open(out('params.json'), 'w', encoding='utf-8') as f:
+            json.dump(used, f, ensure_ascii=False, indent=2)
+        for key, v in used.items():
+            feedback.pushInfo(f'{key} = {v}')
+
+        return {}
