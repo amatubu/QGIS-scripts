@@ -1,0 +1,79 @@
+# 一括処理の設定のテンプレート
+#   プロジェクトのフォルダにサイズ計算用.xlsx と一緒にコピーして使う
+#   レイヤは、プロジェクトのレイヤパネルに表示される名前か、このファイルのあるフォルダからの相対パスで指定する
+#   "=B26" のように書いた値は Excel のセルの値を読み込む(Excelで保存したときの計算結果)
+#   [dem] 以外のセクションは、使わないものを消す
+
+excel = "サイズ計算用.xlsx"
+crs = "EPSG:6679"
+out_dir = "out"
+clip = "clip_rect"
+
+# 続けて Blender で厚みをつけ、STL を書き出す(不要なら2行とも消す)
+blender_app = "/Applications/Blender.app/Contents/MacOS/Blender"
+blender_script = "../blender_scripts/terrain_batch.py"
+
+[dem]
+# 基盤地図情報DEMをGeoTIFFにしたもの(QuickDEM4JPの出力)。* で複数ファイルをまとめて指定できる
+tiles = ["*-10mB.tif"]
+resolution = 10
+# Blender用に間引いた解像度(m)
+blender_resolution = 20
+
+[lake]
+layer = "lake_original"
+depth_raster = "lake_depth"   # 水深のラスタ。なければ湖は湖面標高の平らな面になる
+surface = "=J14"      # 湖面標高
+cut_depth = "=R36"    # 湖の実削り深さ
+
+[sea]
+layer = "sea_original"
+cut_depth = "=V36"
+
+[river]
+layer = "river_original"
+buffer = "=B26"       # 拡幅(片側)。線のときは "=B29"
+cut_depth = "=B36"
+
+[pond]
+layer = "pond_original"
+buffer = "=F26"
+cut_depth = "=F36"
+
+[highway]
+layer = "highway_line"
+buffer = "=J31"
+window = 300          # 谷を埋める幅(m)。これより狭い谷は埋める
+smooth = 30           # なだらかにする幅(m)
+
+[road]
+layer = "road_line"
+buffer = "=J26"
+
+[railway]
+layer = "rail_all_xy"            # 鉄道中心線(type 属性あり)
+route_points = "railway_route"   # route フィールドで経路を区別。地物IDの小さい点の経路が優先
+buffer = "=N26"
+length = "=N27"
+
+[trail]
+layer = "trail_line"
+buffer = "=J48"
+
+# Blender での厚みづけ・書き出しに使う値(params.json に書き出し、blender_scripts の terrain_batch.py が読む)
+[blender]
+height_scale = "=B12"     # 高さ強調(倍)
+base_z = "=E15"           # 土台の底面の高さ(高さ強調後)
+river_extrude = "=B42"    # 厚み
+river_lower = "=B45"      # 下げる幅
+pond_extrude = "=F42"
+pond_lower = "=F45"
+lake_extrude = "=R42"     # 湖はモディファイアにするので、いちばん深い湖底まで届く厚み
+lake_lower = "=B45"
+sea_extrude = "=B42"      # 海は川と同じ値
+sea_lower = "=B45"
+highway_extrude = "=J42"  # 地表から上に乗せる厚み
+road_extrude = "=J36"
+railway_extrude = "=N36"
+trail_extrude = "=J53"
+export_scale = "=G5"      # STL書き出しスケール

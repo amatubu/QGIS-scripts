@@ -47,6 +47,10 @@ QGIS でプロジェクトを開き、ツールボックスの「地形模型の
 
 ターミナルから実行する場合、保存していない一時レイヤは使えません。gpkg などに保存したレイヤを指定してください。
 
+### テンプレート
+
+`templates/` に、設定ファイル `terrain.toml` とサイズ計算用の Excel(`サイズ計算用.xlsx`)のテンプレートがあります。プロジェクトのフォルダにコピーし、レイヤ名と Excel の値を書き換えて使います。Excel の値は西山の模型のものです。
+
 ### terrain.toml
 
 ```toml
@@ -72,7 +76,7 @@ cut_depth = "=R36"
 
 [sea]
 layer = "sea_original"
-cut_depth = "=R42"
+cut_depth = "=V36"
 
 [river]
 layer = "river_original"
@@ -102,7 +106,7 @@ buffer = "=J26"
 
 [trail]
 layer = "trail_line"
-buffer = 18                  # Excel に項目がないので数値で指定
+buffer = "=J48"
 
 [blender]                    # Blender での厚みづけ・書き出しに使う値(params.json に書き出す)
 height_scale = "=B12"        # 高さ強調(倍)
@@ -111,14 +115,14 @@ river_extrude = "=B42"       # 厚み
 river_lower = "=B45"         # 下げる幅
 pond_extrude = "=F42"
 pond_lower = "=F45"
-lake_extrude = "=B42"
+lake_extrude = "=R42"        # 湖はモディファイアにするので、いちばん深い湖底まで届く厚み
 lake_lower = "=B45"
 sea_extrude = "=B42"
 sea_lower = "=B45"
 railway_extrude = "=N36"     # 地表から上に乗せる厚み
 highway_extrude = "=J42"
 road_extrude = "=J36"
-trail_extrude = "=J36"
+trail_extrude = "=J53"
 export_scale = "=G5"         # STL 書き出しスケール
 ```
 
