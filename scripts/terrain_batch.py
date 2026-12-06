@@ -3,6 +3,7 @@ import glob
 import json
 import os
 import re
+import subprocess
 import tomllib
 import zipfile
 import xml.etree.ElementTree as ET
@@ -84,8 +85,10 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
             '設定ファイルで "=B26" のように書いた値は、サイズ計算用のExcelのセルから読み込みます。'
             'Excelで値を変えたら保存してから実行してください。<br><br>'
             '<b>【出力】</b><br>'
-            'body.tif（Blender用に間引いた地形）、body_full.tif（間引く前）、river.shp、pond.shp、lake.shp、sea.shp、'
-            'railway_black.shp、railway_white.shp、params.json（使った設定値の一覧）<br>'
+            'body.tif（Blender用に間引いた地形）、body_full.tif（間引く前）、params.json（使った設定値の一覧）と、'
+            '設定ファイルにある項目の Shapefile(lake、sea、pond、river、highway、road、railway_black、railway_white、trail)<br>'
+            '道路・鉄道・散策路が重なるところは、高速道路 > 道路 > 鉄道 > 散策路 の順に優先します。<br>'
+            '設定ファイルに blender_app と blender_script を書くと、続けて Blender で厚みをつけ、パーツごとの STL を書き出します。<br>'
             '途中のファイルは出力フォルダの work に置かれます。'
         )
 
@@ -126,7 +129,7 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
             return path(name)
 
         # "=B26" はExcelのセルの値、それ以外は数値として返す
-        cells = read_excel_values(path(config['excel']))
+        cells = read_excel_values(path(config['excel'])) if 'excel' in config else {}
         used = {}
 
         def value(section, key):
@@ -194,117 +197,217 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
         })
 
         # 2. 湖底の標高(湖面標高 - 水深)をDEMに合成し、海などのNoDataを0にした版も作る
-        feedback.setProgressText('湖の水深の合成')
-        run('native:dissolve', {
-            'INPUT': reproject(layer(config['lake']['layer'], '[lake] layer'), 'lake_src.shp'),
-            'SEPARATE_DISJOINT': True,
-            'OUTPUT': work('lake.shp'),
-        })
-        lake_surface = value('lake', 'surface')
-        run('gdal:cliprasterbymasklayer', {
-            'INPUT': layer(config['lake']['depth_raster'], '[lake] depth_raster'),
-            'MASK': work('lake.shp'),
-            'CROP_TO_CUTLINE': True,
-            'NODATA': -9999,
-            'OUTPUT': work('lake_depth.tif'),
-        })
-        run('gdal:rastercalculator', {
-            'INPUT_A': work('lake_depth.tif'),
-            'BAND_A': 1,
-            'FORMULA': f'{lake_surface}-A',
-            'NO_DATA': -9999,
-            'OUTPUT': work('lake_height.tif'),
-        })
-        run('gdal:merge', {
-            'INPUT': [work('dem.tif'), work('lake_height.tif')],
-            'DATA_TYPE': 5,
-            'NODATA_INPUT': -9999,
-            'NODATA_OUTPUT': -9999,
-            'OUTPUT': work('dem_lake.tif'),
-        })
+        parts = []
+        masks = []
+        dem_lake = work('dem.tif')
+        if 'lake' in config:
+            feedback.setProgressText('湖の水深の合成')
+            run('native:dissolve', {
+                'INPUT': reproject(layer(config['lake']['layer'], '[lake] layer'), 'lake_src.shp'),
+                'SEPARATE_DISJOINT': True,
+                'OUTPUT': work('lake.shp'),
+            })
+            lake_surface = value('lake', 'surface')
+            run('gdal:cliprasterbymasklayer', {
+                'INPUT': layer(config['lake']['depth_raster'], '[lake] depth_raster'),
+                'MASK': work('lake.shp'),
+                'CROP_TO_CUTLINE': True,
+                'NODATA': -9999,
+                'OUTPUT': work('lake_depth.tif'),
+            })
+            run('gdal:rastercalculator', {
+                'INPUT_A': work('lake_depth.tif'),
+                'BAND_A': 1,
+                'FORMULA': f'{lake_surface}-A',
+                'NO_DATA': -9999,
+                'OUTPUT': work('lake_height.tif'),
+            })
+            run('gdal:merge', {
+                'INPUT': [work('dem.tif'), work('lake_height.tif')],
+                'DATA_TYPE': 5,
+                'NODATA_INPUT': -9999,
+                'NODATA_OUTPUT': -9999,
+                'OUTPUT': work('dem_lake.tif'),
+            })
+            dem_lake = work('dem_lake.tif')
+            run('native:clip', {
+                'INPUT': work('lake.shp'),
+                'OVERLAY': clip,
+                'OUTPUT': out('lake.shp'),
+            })
+            masks.append(work('lake.shp'))
+            parts.append('lake')
         run('native:fillnodata', {
-            'INPUT': work('dem_lake.tif'),
+            'INPUT': dem_lake,
             'BAND': 1,
             'FILL_VALUE': 0,
             'OUTPUT': work('dem_sea0.tif'),
         })
 
-        # 3. 海と湖のポリゴン
-        feedback.setProgressText('海・湖')
-        sea = reproject(layer(config['sea']['layer'], '[sea] layer'), 'sea_src.shp')
-        run('native:clip', {
-            'INPUT': sea,
-            'OVERLAY': clip,
-            'OUTPUT': out('sea.shp'),
-        })
-        run('native:clip', {
-            'INPUT': work('lake.shp'),
-            'OVERLAY': clip,
-            'OUTPUT': out('lake.shp'),
-        })
-        masks = [work('lake.shp'), sea]
+        # 3. 海
+        if 'sea' in config:
+            feedback.setProgressText('海')
+            sea = reproject(layer(config['sea']['layer'], '[sea] layer'), 'sea_src.shp')
+            run('native:clip', {
+                'INPUT': sea,
+                'OVERLAY': clip,
+                'OUTPUT': out('sea.shp'),
+            })
+            masks.append(sea)
+            parts.append('sea')
+
+        # 池・川のモデルはマスクが空だと失敗するので、湖も海もないときは地物のないレイヤを渡す
+        if not masks:
+            run('native:extractbyexpression', {
+                'INPUT': clip,
+                'EXPRESSION': 'false',
+                'OUTPUT': work('no_mask.shp'),
+            })
+            masks.append(work('no_mask.shp'))
 
         # 4. 池
-        feedback.setProgressText('池の処理')
-        run('native:dissolve', {
-            'INPUT': layer(config['pond']['layer'], '[pond] layer'),
-            'SEPARATE_DISJOINT': True,
-            'OUTPUT': work('pond_dissolved.shp'),
-        })
-        run('model:池の処理', {
-            '': work('pond_dissolved.shp'),
-            '2': value('pond', 'buffer'),
-            '3': masks,
-            '4': clip,
-            'dem': work('dem.tif'),
-            'pond_cut_depth': value('pond', 'cut_depth'),
-            'pond_final_': out('pond.shp'),
-        })
+        if 'pond' in config:
+            feedback.setProgressText('池の処理')
+            run('native:dissolve', {
+                'INPUT': layer(config['pond']['layer'], '[pond] layer'),
+                'SEPARATE_DISJOINT': True,
+                'OUTPUT': work('pond_dissolved.shp'),
+            })
+            run('model:池の処理', {
+                '': work('pond_dissolved.shp'),
+                '2': value('pond', 'buffer'),
+                '3': masks,
+                '4': clip,
+                'dem': work('dem.tif'),
+                'pond_cut_depth': value('pond', 'cut_depth'),
+                'pond_final_': out('pond.shp'),
+            })
+            parts.append('pond')
 
         # 5. 川
-        feedback.setProgressText('川の処理')
-        run('native:dissolve', {
-            'INPUT': layer(config['river']['layer'], '[river] layer'),
-            'SEPARATE_DISJOINT': True,
-            'OUTPUT': work('river_dissolved.shp'),
-        })
-        run('model:川の処理', {
-            '': work('river_dissolved.shp'),
-            '2': value('river', 'buffer'),
-            '3': masks,
-            '4': clip,
-            'dem': work('dem_sea0.tif'),
-            'river_result_': out('river.shp'),
-        })
+        if 'river' in config:
+            feedback.setProgressText('川の処理')
+            run('native:dissolve', {
+                'INPUT': layer(config['river']['layer'], '[river] layer'),
+                'SEPARATE_DISJOINT': True,
+                'OUTPUT': work('river_dissolved.shp'),
+            })
+            run('model:川の処理', {
+                '': work('river_dissolved.shp'),
+                '2': value('river', 'buffer'),
+                '3': masks,
+                '4': clip,
+                'dem': work('dem_sea0.tif'),
+                'river_result_': out('river.shp'),
+            })
+            parts.append('river')
 
-        # 6. 鉄道
-        feedback.setProgressText('鉄道の処理')
-        run('model:鉄道の処理（経路点）', {
-            '': layer(config['railway']['layer'], '[railway] layer'),
-            '2': value('railway', 'buffer'),
-            '3': value('railway', 'length'),
-            '4': clip,
-            'dem': work('dem_sea0.tif'),
-            'route_points': layer(config['railway']['route_points'], '[railway] route_points'),
-            'railway_black_': out('railway_black.shp'),
-            'railway_white_': out('railway_white.shp'),
-        })
+        # 6. 道路・鉄道・散策路(高速 > 道路 > 鉄道 > 散策路 の順に優先し、重なる部分は優先するほうに残す)
+        covered = []
 
-        # 7. 陸地削り
+        # 線を拡幅して切り抜き、優先するものと重なる部分を除く
+        def road_area(section, flat):
+            lines = reproject(layer(config[section]['layer'], f'[{section}] layer'), f'{section}_src.shp')
+            run('native:buffer', {
+                'INPUT': lines,
+                'DISTANCE': value(section, 'buffer'),
+                'END_CAP_STYLE': 1 if flat else 0,
+                'JOIN_STYLE': 1 if flat else 0,
+                'MITER_LIMIT': 2,
+                'SEGMENTS': 8,
+                'DISSOLVE': True,
+                'OUTPUT': work(f'{section}_buffer.shp'),
+            })
+            run('native:clip', {
+                'INPUT': work(f'{section}_buffer.shp'),
+                'OVERLAY': clip,
+                'OUTPUT': work(f'{section}_clip.shp'),
+            })
+            area = without_covered(work(f'{section}_clip.shp'), section)
+            covered.append(work(f'{section}_buffer.shp'))
+            return lines, area
+
+        def without_covered(source, name):
+            if not covered:
+                return source
+            run('native:multidifference', {
+                'INPUT': source,
+                'OVERLAYS': list(covered),
+                'OUTPUT': work(f'{name}_diff.shp'),
+            })
+            return work(f'{name}_diff.shp')
+
+        # 地表の高さをつける(長い辺も地形に沿うよう、DEMの解像度で頂点を足す)
+        def drape(source, name):
+            run('native:densifygeometriesgivenaninterval', {
+                'INPUT': source,
+                'INTERVAL': resolution,
+                'OUTPUT': work(f'{name}_dense.shp'),
+            })
+            run('native:setzfromraster', {
+                'INPUT': work(f'{name}_dense.shp'),
+                'RASTER': work('dem_sea0.tif'),
+                'BAND': 1,
+                'NODATA': -9999,
+                'SCALE': 1,
+                'OFFSET': 0,
+                'OUTPUT': out(f'{name}.shp'),
+            })
+            parts.append(name)
+
+        if 'highway' in config:
+            feedback.setProgressText('高速道路の処理')
+            lines, area = road_area('highway', flat=True)
+            run('script:roadprofile', {
+                'INPUT': area,
+                'LINES': lines,
+                'DEM': work('dem_sea0.tif'),
+                'WINDOW': value('highway', 'window'),
+                'SMOOTH': value('highway', 'smooth'),
+                'OUTPUT': out('highway.shp'),
+            })
+            parts.append('highway')
+
+        if 'road' in config:
+            feedback.setProgressText('道路の処理')
+            drape(road_area('road', flat=False)[1], 'road')
+
+        if 'railway' in config:
+            feedback.setProgressText('鉄道の処理')
+            run('model:鉄道の処理（経路点）', {
+                '': layer(config['railway']['layer'], '[railway] layer'),
+                '2': value('railway', 'buffer'),
+                '3': value('railway', 'length'),
+                '4': clip,
+                'dem': work('dem_sea0.tif'),
+                'route_points': layer(config['railway']['route_points'], '[railway] route_points'),
+                'railway_black_': work('railway_black.shp'),
+                'railway_white_': work('railway_white.shp'),
+            })
+            for name in ('railway_black', 'railway_white'):
+                drape(without_covered(work(f'{name}.shp'), name), name)
+            covered.extend([work('railway_black.shp'), work('railway_white.shp')])
+
+        if 'trail' in config:
+            feedback.setProgressText('散策路の処理')
+            drape(road_area('trail', flat=False)[1], 'trail')
+
+        # 7. 陸地削り(川・池・湖・海があるときだけ、その部分を削る)
         feedback.setProgressText('陸地削り')
-        run('model:陸地削り処理', {
-            'dem': work('dem_lake.tif'),
+        cut = {
+            'dem': dem_lake,
             'clip_layer': clip,
-            'river_layer': out('river.shp'),
-            'river_depth': value('river', 'cut_depth'),
-            'pond_layer': out('pond.shp'),
-            'pond_depth_field_name': 'alti_set',
-            'lake_layer': out('lake.shp'),
-            'lake_depth': value('lake', 'cut_depth'),
-            'sea_layer': out('sea.shp'),
-            'sea_depth': value('sea', 'cut_depth'),
+            'river_depth': 0,
             '_dem_result': out('body_full.tif'),
-        })
+        }
+        for name in ('river', 'lake', 'sea'):
+            if name in parts:
+                cut[f'{name}_layer'] = out(f'{name}.shp')
+                cut[f'{name}_depth'] = value(name, 'cut_depth')
+        if 'pond' in parts:
+            cut['pond_layer'] = out('pond.shp')
+            cut['pond_depth_field_name'] = 'alti_set'
+        run('model:陸地削り処理', cut)
 
         # 8. Blender用に地形を間引く(切り抜き範囲にぴったり合わせる)
         feedback.setProgressText('地形の間引き')
@@ -319,11 +422,29 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
 
         # 使った設定値を書き出す(Blender側の処理でも使う)
         used['crs'] = crs
+        used['parts'] = parts
         for key in config['blender']:
             value('blender', key)
         with open(out('params.json'), 'w', encoding='utf-8') as f:
             json.dump(used, f, ensure_ascii=False, indent=2)
         for key, v in used.items():
             feedback.pushInfo(f'{key} = {v}')
+
+        # 9. Blender で厚みをつけて STL を書き出す(設定ファイルに blender_app があるとき)
+        if 'blender_app' in config:
+            feedback.setProgressText('Blender で STL を書き出し')
+            log_path = work('blender.log')
+            with open(log_path, 'w', encoding='utf-8') as log:
+                result = subprocess.run(
+                    [config['blender_app'], '-b', '--python-exit-code', '1',
+                     '--python', path(config['blender_script']), '--', out('params.json')],
+                    stdout=log, stderr=subprocess.STDOUT,
+                )
+            if result.returncode != 0:
+                raise QgsProcessingException(f'Blender の処理でエラーが発生しました。{log_path} を確認してください。')
+            with open(log_path, encoding='utf-8') as log:
+                for line in log:
+                    if '.stl:' in line:
+                        feedback.pushInfo(line.rstrip())
 
         return {}

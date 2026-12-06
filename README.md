@@ -1,7 +1,7 @@
 # QGIS-scripts
 
 地形の3Dプリント模型を作るための QGIS のモデルとスクリプトです。
-基盤地図情報の DEM・水域(WA)・鉄道中心線(RailCL)などから、Blender(BlenderGIS)で読み込む地形の GeoTIFF と、川・池・湖・海・鉄道の Shapefile を作ります。
+基盤地図情報の DEM・水域(WA)・鉄道中心線(RailCL)・道路中心線などから、Blender(BlenderGIS)で読み込む地形の GeoTIFF と、川・池・湖・海・道路・鉄道の Shapefile を作ります。
 
 ## インストール
 
@@ -21,9 +21,19 @@
 1. DEM タイルを結合し、設定の座標系・解像度に変換
 2. 湖底の標高(湖面標高 − 水深)を DEM に合成し、海などの NoData を 0 m にした DEM も作成
 3. 海・湖を切り抜き
-4. 池の処理 → 川の処理 → 鉄道の処理(経路点)
-5. 陸地削り処理 → `body_full.tif`
-6. Blender 用に間引き → `body.tif`
+4. 池の処理 → 川の処理
+5. 高速道路 → 道路 → 鉄道の処理(経路点)→ 散策路
+6. 陸地削り処理 → `body_full.tif`
+7. Blender 用に間引き → `body.tif`
+8. `blender_app` があれば、Blender で厚みをつけて STL を書き出し
+
+`[dem]` 以外のセクション(`[lake]` `[sea]` `[river]` `[pond]` `[highway]` `[road]` `[railway]` `[trail]`)は、`terrain.toml` に書いたものだけを処理します。
+
+道路・鉄道・散策路が重なるところは、高速道路 > 道路 > 鉄道 > 散策路 の順に優先し、後のものから除きます。
+- 高速道路は、端と角を平らにして拡幅し、「道路の縦断をなだらかにするツール」で高架が谷に落ち込まない高さをつけます。横断方向は水平です。
+- 道路・散策路は、端と角を丸めて拡幅し、DEM で高さをつけます。
+- 道路・鉄道・散策路は、長い辺も地形に沿うように、DEM の解像度の間隔で頂点を足してから高さをつけます。
+- 中心線からトンネル部分は除いておきます(鉄道は `type` 属性で自動的に除きます)。IC のランプは対象外です。
 
 ### 実行方法
 
@@ -44,6 +54,10 @@ excel = "サイズ計算用.xlsx"   # 設定値を読む Excel
 crs = "EPSG:6679"            # 処理する座標系(平面直角座標系)
 out_dir = "out"              # 出力フォルダ
 clip = "clip_rect"           # 模型の範囲のポリゴン
+
+# 続けて Blender で厚みをつけ、STL を書き出す(なければ QGIS の処理だけ)
+blender_app = "/Applications/Blender.app/Contents/MacOS/Blender"
+blender_script = "../blender_scripts/terrain_batch.py"
 
 [dem]
 tiles = ["*-10mB.tif"]       # DEM の GeoTIFF。* で複数ファイルをまとめて指定できる
@@ -76,6 +90,20 @@ route_points = "railway_route"
 buffer = "=N26"
 length = "=N27"
 
+[highway]
+layer = "highway_line"
+buffer = "=J31"
+window = 300                 # 谷を埋める幅(m)。これより狭い谷は埋める
+smooth = 30                  # なだらかにする幅(m)
+
+[road]
+layer = "road_line"
+buffer = "=J26"
+
+[trail]
+layer = "trail_line"
+buffer = 18                  # Excel に項目がないので数値で指定
+
 [blender]                    # Blender での厚みづけ・書き出しに使う値(params.json に書き出す)
 height_scale = "=B12"        # 高さ強調(倍)
 base_z = "=E15"              # 土台の底面の高さ(高さ強調後)
@@ -88,13 +116,17 @@ lake_lower = "=B45"
 sea_extrude = "=B42"
 sea_lower = "=B45"
 railway_extrude = "=N36"     # 地表から上に乗せる厚み
+highway_extrude = "=J42"
+road_extrude = "=J36"
+trail_extrude = "=J36"
 export_scale = "=G5"         # STL 書き出しスケール
 ```
 
 - レイヤは、プロジェクトのレイヤパネルに表示される名前か、`terrain.toml` のフォルダからの相対パス(`river.gpkg|layername=river` など)で指定します。
 - ベクタレイヤは `crs` の座標系に変換してから処理するので、元の座標系は問いません。
-- `"=B26"` のように書いた値は、Excel の最初のシートのセルの値を読みます。読むのは Excel で最後に保存したときの計算結果なので、値を変えたら保存してから実行します。数値もそのまま書けます。
-- 川・池・湖・海のレイヤは、WA などから手作業で分けて用意します。
+- `"=B26"` のように書いた値は、`excel` の最初のシートのセルの値を読みます。読むのは Excel で最後に保存したときの計算結果なので、値を変えたら保存してから実行します。数値もそのまま書けます。
+- 川・池・湖・海のレイヤは、WA などから手作業で分けて用意します。道路は種類ごとにレイヤを分けます。
+- 池・川の処理はプロジェクトの座標系も使うので、プロジェクトの座標系を `crs` に合わせておきます。
 
 ### 出力
 
@@ -104,8 +136,10 @@ export_scale = "=G5"         # STL 書き出しスケール
 | `body_full.tif` | 間引く前の地形 |
 | `river.shp` / `pond.shp` | 川・池(高さ付き) |
 | `lake.shp` / `sea.shp` | 湖・海 |
+| `highway.shp` / `road.shp` / `trail.shp` | 高速道路・道路・散策路(高さ付き) |
 | `railway_black.shp` / `railway_white.shp` | 鉄道のパーツ(白黒交互、高さ付き) |
 | `params.json` | 使った設定値の一覧 |
+| `*.stl` / `terrain.blend` | Blender で書き出したパーツ(`blender_app` があるとき) |
 
 途中のファイルは出力フォルダの `work` に置かれます。
 
@@ -119,6 +153,7 @@ export_scale = "=G5"         # STL 書き出しスケール
   "river.buffer": 23.0,
   "river.cut_depth": 20.0,
   "crs": "EPSG:6679",
+  "parts": ["lake", "sea", "pond", "river", "railway_black", "railway_white"],
   "blender.height_scale": 2.0,
   "blender.base_z": -200.0,
   "blender.river_extrude": 40.0,
@@ -130,6 +165,7 @@ export_scale = "=G5"         # STL 書き出しスケール
 
 - `terrain.toml` の `[lake]` `[river]` などの数値は、QGIS の処理で使った値の記録です(Blender 側では `lake.surface` だけを使います)。
 - `crs` は処理した座標系です。
+- `parts` は出力したパーツ(Shapefile)の名前で、Blender 側はこれを読み込みます。
 - `blender.*` は `terrain.toml` の `[blender]` の値で、QGIS では使わず、そのまま書き出します。
 
 `params.json` を [blender-scripts](https://github.com/amatubu/blender-scripts) の `terrain_batch.py` に渡すと、同じフォルダの出力を読み込んで厚みをつけ、パーツごとの STL を書き出します。
@@ -169,6 +205,7 @@ export_scale = "=G5"         # STL 書き出しスケール
 | スクリプト | 内容 |
 |---|---|
 | `terrain_batch.py` | 地形模型の一括処理。上記参照 |
+| `road_profile.py` | 道路の縦断をなだらかにするツール。中心線に沿って DEM の標高を取り、「谷を埋める幅」より狭いくぼみを埋めてから「なだらかにする幅」で平滑化し、道路ポリゴンの各頂点にいちばん近い中心線の高さを Z として与える |
 | `rail_stripe_splitter.py` | 鉄道ルートの縞分割ツール。鉄道中心線と経路点から経路を取り出し、区分長さごとに区切って幅をつけたポリゴンを出力する。`order` は経路の始点からの番号、`group_id` は `order` を 2 で割った余り |
 | `manhattan_hole_splitter.py` | 階段状に穴を分割するツール。穴あきポリゴンを、穴の重心どうしを結ぶ水平・垂直の階段状の線で分割する(BlenderGIS で穴あきポリゴンを正しく読み込むため) |
 | `hole_aware_dissolve.py` | 穴を保護する条件付き隣接結合ツール。分割されたポリゴンを、穴ができない範囲で結合して数を減らす |
