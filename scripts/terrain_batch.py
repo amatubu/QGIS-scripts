@@ -93,7 +93,8 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
             'body.tif（Blender用に間引いた地形）、body_full.tif（間引く前）、params.json（使った設定値の一覧）と、'
             '設定ファイルにある項目の Shapefile(lake、sea、pond、river、highway、ic、road、railway_black、railway_white、trail)<br>'
             '道路・鉄道・散策路が重なるところは、高速道路 > IC > 道路 > 鉄道 > 散策路 の順に優先します(道路は IC と同じ色なので、IC と重なる部分も残します)。<br>'
-            '設定ファイルに blender_app と blender_script を書くと、続けて Blender で厚みをつけ、パーツごとの STL を書き出します。<br>'
+            '設定ファイルに blender_app と blender_script を書くと、続けて Blender で厚みをつけ、パーツごとの STL を書き出します。'
+            '[3mf] も書くと、パーツをまとめてフィラメントを割り当て、底面に出典表記を入れた Bambu Studio の 3MF も書き出します。<br>'
             '途中のファイルは出力フォルダの work に置かれます。'
         )
 

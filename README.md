@@ -16,7 +16,7 @@
 
 ## 一括処理 (terrain_batch.py)
 
-設定ファイル `terrain.toml` に従って、DEM の結合から Blender 用の地形の間引きまでを順に実行します。
+設定ファイル `terrain.toml` に従って、DEM の結合から Blender 用の地形の間引きまでを順に実行します。Blender の設定があれば続けて STL を、`[3mf]` があれば Bambu Studio の 3MF まで書き出します。
 
 1. DEM タイルを結合し(基盤地図情報の zip・xml は GeoTIFF に変換)、設定の座標系・解像度に変換
 2. 湖底の標高(湖面標高 − 水深)を DEM に合成し、海などの NoData を 0 m にした DEM も作成
@@ -26,6 +26,7 @@
 6. 陸地削り処理 → `body_full.tif`
 7. Blender 用に間引き → `body.tif`
 8. `blender_app` があれば、Blender で厚みをつけて STL を書き出し
+9. `[3mf]` があれば、パーツを 1 つにまとめてフィラメントを割り当て、底面に出典表記を入れた 3MF を書き出し
 
 `[dem]` 以外のセクション(`[lake]` `[sea]` `[river]` `[pond]` `[highway]` `[ic]` `[road]` `[railway]` `[trail]`)は、`terrain.toml` に書いたものだけを処理します。
 
@@ -164,6 +165,7 @@ credit_filament = 3          # 出典表記のフィラメント番号
 | `railway_black.shp` / `railway_white.shp` | 鉄道のパーツ(白黒交互、高さ付き) |
 | `params.json` | 使った設定値の一覧 |
 | `*.stl` / `terrain.blend` | Blender で書き出したパーツ(`blender_app` があるとき) |
+| `[3mf]` の `file` に書いた名前の 3MF | Bambu Studio のプロジェクト(`[3mf]` があるとき) |
 
 途中のファイルは出力フォルダの `work` に置かれます。
 
@@ -193,7 +195,7 @@ credit_filament = 3          # 出典表記のフィラメント番号
 - `blender.*` は `terrain.toml` の `[blender]` の値で、QGIS では使わず、そのまま書き出します。
 - `3mf.*` は `terrain.toml` の `[3mf]` の値で、同じく Blender 側で使います(`3mf.template` は絶対パスにします)。
 
-`params.json` を [blender-scripts](https://github.com/amatubu/blender-scripts) の `terrain_batch.py` に渡すと、同じフォルダの出力を読み込んで厚みをつけ、パーツごとの STL を書き出します。
+`params.json` を [blender-scripts](https://github.com/amatubu/blender-scripts) の `terrain_batch.py` に渡すと、同じフォルダの出力を読み込んで厚みをつけ、パーツごとの STL と(`3mf.file` があれば)3MF を書き出します。
 
 ## 鉄道の経路点
 

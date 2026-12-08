@@ -83,3 +83,17 @@ road_extrude = "=J36"
 railway_extrude = "=N36"
 trail_extrude = "=J53"
 export_scale = "=G5"      # STL書き出しスケール
+
+# Bambu Studio の 3MF にまとめる(不要ならセクションごと消す。blender_app も必要)
+[3mf]
+file = "terrain.3mf"           # out_dir に書き出すファイル名
+template = "out/model.3mf"     # プリンタ・フィラメントの設定をコピーする 3MF(なければ消す)
+# パーツごとのフィラメント番号(書かないパーツは 1)。lake・sea はモディファイアになる
+filament = { body = 1, highway = 3, ic = 6, road = 6, river = 4, pond = 4, lake = 4, sea = 4, railway_black = 3, railway_white = 2, trail = 5 }
+# 底面に入れる出典表記(1〜3行)。1行は中央、2行は上下、3行は上・中央・下
+credit = """
+基盤地図情報数値標高モデル
+10mメッシュ及び基本項目を
+加工して作成
+"""
+credit_filament = 3       # 出典表記のフィラメント番号
