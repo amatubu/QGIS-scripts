@@ -84,7 +84,7 @@ class IcProfileAlgorithm(QgsProcessingAlgorithm):
             '・高速道路から行き止まりの端へ進む向きに、一度下げた高さには戻らない<br>'
             '中心線の地物ごとに別のポリゴンにし、各頂点にはその中心線のいちばん近い位置の高さを与えます。'
             'ランプの横断方向は水平になり、並んで走るランプは重なったまま、それぞれの高さになります。'
-            '高速道路のポリゴンと重なる部分は除きます。<br><br>'
+            '高速道路のポリゴンと重なる部分と、切り抜き範囲の端に残った道路幅の正方形より小さい切れ端は除きます。<br><br>'
             '<b>【留意事項】</b><br>'
             '出力の高さはランプの底(上面 − ICの厚み)です。厚みは Blender で上に押し出してつけ、底面は地形まで下ろします。'
             '高速道路のポリゴンは「道路の縦断をなだらかにするツール」の出力を使います。'
@@ -383,6 +383,8 @@ class IcProfileAlgorithm(QgsProcessingAlgorithm):
             geom = feature.geometry().buffer(buffer, 8, Qgis.EndCapStyle.Flat, Qgis.JoinStyle.Round, 2)
             discs = [QgsGeometry.fromPointXY(points[n]).buffer(buffer, 8) for n, ks in joints.items() if k in ks]
             geom = QgsGeometry.unaryUnion([geom] + discs).intersection(area)
+            # 切り抜き範囲の端にわずかに残ったランプの切れ端(道路幅の正方形より小さい部分)は除く
+            geom = QgsGeometry.collectGeometry([g for g in geom.asGeometryCollection() if g.area() >= (2 * buffer) ** 2])
             if geom.isEmpty():
                 continue
             geom = geom.densifyByDistance(step)
