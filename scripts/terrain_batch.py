@@ -368,12 +368,12 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
             })
             return work(f'{name}_diff.shp')
 
-        # 地表の高さをつける(長い辺も地形に沿うよう、10 m ごとに頂点を足す)
+        # 地表の高さをつける(長い辺も地形に沿うよう、Blender用に間引いた地形と同じ間隔(10 m 以上)で頂点を足す)
         #   間隔を細かくしすぎると細長い三角形ができ、法線方向に押し出したときに道路が波打つ
         def drape(source, name):
             run('native:densifygeometriesgivenaninterval', {
                 'INPUT': source,
-                'INTERVAL': 10,
+                'INTERVAL': max(10, config['dem']['blender_resolution']),
                 'OUTPUT': work(f'{name}_dense.shp'),
             })
             run('native:setzfromraster', {
