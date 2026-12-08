@@ -129,6 +129,17 @@ highway_extrude = "=J42"
 road_extrude = "=J36"
 trail_extrude = "=J53"
 export_scale = "=G5"         # STL 書き出しスケール
+
+[3mf]                        # Bambu Studio の 3MF にまとめる(不要ならセクションごと消す)
+file = "terrain.3mf"         # out_dir に書き出すファイル名
+template = "out/model.3mf"   # プリンタ・フィラメントの設定をコピーする 3MF(省略可)
+filament = { body = 1, highway = 3, road = 6, river = 4, lake = 4 }   # パーツごとのフィラメント番号(書かないパーツは 1)
+credit = """
+基盤地図情報数値標高モデル
+10mメッシュ及び基本項目を
+加工して作成
+"""                          # 底面に入れる出典表記(1〜3行)
+credit_filament = 3          # 出典表記のフィラメント番号
 ```
 
 - レイヤは、プロジェクトのレイヤパネルに表示される名前か、`terrain.toml` のフォルダからの相対パス(`river.gpkg|layername=river` など)で指定します。
@@ -180,6 +191,7 @@ export_scale = "=G5"         # STL 書き出しスケール
 - `crs` は処理した座標系です。
 - `parts` は出力したパーツ(Shapefile)の名前で、Blender 側はこれを読み込みます。
 - `blender.*` は `terrain.toml` の `[blender]` の値で、QGIS では使わず、そのまま書き出します。
+- `3mf.*` は `terrain.toml` の `[3mf]` の値で、同じく Blender 側で使います(`3mf.template` は絶対パスにします)。
 
 `params.json` を [blender-scripts](https://github.com/amatubu/blender-scripts) の `terrain_batch.py` に渡すと、同じフォルダの出力を読み込んで厚みをつけ、パーツごとの STL を書き出します。
 

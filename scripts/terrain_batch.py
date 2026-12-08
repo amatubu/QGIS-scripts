@@ -482,6 +482,11 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
         used['parts'] = parts
         for key in config['blender']:
             value('blender', key)
+        # Bambu Studio の 3MF にまとめるときの設定(Blender 側で使う)
+        for key in config.get('3mf', {}):
+            value('3mf', key)
+        if 'template' in config.get('3mf', {}):
+            used['3mf.template'] = path(config['3mf']['template'])
         with open(out('params.json'), 'w', encoding='utf-8') as f:
             json.dump(used, f, ensure_ascii=False, indent=2)
         for key, v in used.items():
