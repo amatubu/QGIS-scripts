@@ -23,6 +23,7 @@ class RoadProfileAlgorithm(QgsProcessingAlgorithm):
     # パラメータに使用するID
     INPUT = 'INPUT'
     LINES = 'LINES'
+    BRIDGES = 'BRIDGES'
     DEM = 'DEM'
     WINDOW = 'WINDOW'
     SMOOTH = 'SMOOTH'
@@ -58,7 +59,7 @@ class RoadProfileAlgorithm(QgsProcessingAlgorithm):
             '<b>【概要】</b><br>'
             '高速道路などの高架の道路ポリゴンに、谷で落ち込まないなだらかな高さ(Z)をつけます。<br><br>'
             '<b>【処理】</b><br>'
-            '中心線に沿って DEM の標高を取り、「谷を埋める幅」より狭いくぼみを埋めてから、「なだらかにする幅」で平滑化します。'
+            '中心線に沿って DEM の標高を取り、橋の中心線があればその区間を両端の高さを直線で結んだ高さにし、「谷を埋める幅」より狭いくぼみを埋めてから、「なだらかにする幅」で平滑化します。'
             'ポリゴンの各頂点には、いちばん近い中心線の、その位置の高さを与えます。'
             '道路の横断方向は水平になります。<br><br>'
             '<b>【留意事項】</b><br>'
@@ -84,6 +85,14 @@ class RoadProfileAlgorithm(QgsProcessingAlgorithm):
                 self.LINES,
                 self.tr('道路の中心線'),
                 [QgsProcessing.TypeVectorLine]
+            )
+        )
+        self.addParameter(
+            QgsProcessingParameterFeatureSource(
+                self.BRIDGES,
+                self.tr('橋の中心線(谷を埋める幅より長い橋に)'),
+                [QgsProcessing.TypeVectorLine],
+                optional=True
             )
         )
         self.addParameter(
@@ -123,6 +132,7 @@ class RoadProfileAlgorithm(QgsProcessingAlgorithm):
         # パラメータの取得
         source = self.parameterAsSource(parameters, self.INPUT, context)
         lines = self.parameterAsSource(parameters, self.LINES, context)
+        bridges = self.parameterAsSource(parameters, self.BRIDGES, context)
         dem = self.parameterAsRasterLayer(parameters, self.DEM, context)
         window = self.parameterAsDouble(parameters, self.WINDOW, context)
         smooth = self.parameterAsDouble(parameters, self.SMOOTH, context)
@@ -135,6 +145,14 @@ class RoadProfileAlgorithm(QgsProcessingAlgorithm):
         # 中心線ごとに、DEMのピクセル間隔で縦断の高さを求める
         profiles = []
         center = QgsGeometry.unaryUnion([f.geometry() for f in lines.getFeatures()]).mergeLines()
+        # 続いている橋は1本の橋にまとめる(つなぎ目の高さが谷底にならないように)
+        spans = []
+        if bridges:
+            to_bridges = QgsCoordinateTransform(bridges.sourceCrs(), lines.sourceCrs(), context.transformContext())
+            merged = QgsGeometry.unaryUnion([f.geometry() for f in bridges.getFeatures()]).mergeLines()
+            if not merged.isEmpty():
+                merged.transform(to_bridges)
+                spans = merged.asGeometryCollection()
         for part in center.asGeometryCollection():
             distances = np.append(np.arange(0.0, part.length(), step), part.length())
             heights = np.full(len(distances), np.nan)
@@ -150,6 +168,14 @@ class RoadProfileAlgorithm(QgsProcessingAlgorithm):
                 continue
             # DEMの外は端の高さで埋める
             heights = np.interp(distances, distances[valid], heights[valid])
+
+            # 橋は両端の高さを直線で結ぶ
+            for span in spans:
+                if part.distance(span.interpolate(span.length() / 2)) > 1:
+                    continue
+                a, b = sorted(part.lineLocatePoint(QgsGeometry(p.clone())) for p in (span.constGet().startPoint(), span.constGet().endPoint()))
+                inside = (distances > a) & (distances < b)
+                heights[inside] = np.interp(distances[inside], [a, b], np.interp([a, b], distances, heights))
 
             # 谷を埋める(幅 window の最大値をとってから最小値をとる)
             half = int(window / step / 2)

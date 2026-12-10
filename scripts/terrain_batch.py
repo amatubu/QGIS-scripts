@@ -400,9 +400,17 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
         if 'highway' in config:
             feedback.setProgressText('高速道路の処理')
             lines, area = road_area('highway', flat=True)
+            bridges = None
+            if 'bridge' in config['highway']:
+                bridges = run('native:extractbyexpression', {
+                    'INPUT': lines,
+                    'EXPRESSION': config['highway']['bridge'],
+                    'OUTPUT': work('highway_bridge.shp'),
+                })['OUTPUT']
             run('script:roadprofile', {
                 'INPUT': area,
                 'LINES': lines,
+                'BRIDGES': bridges,
                 'DEM': work('dem_sea0.tif'),
                 'WINDOW': value('highway', 'window'),
                 'SMOOTH': value('highway', 'smooth'),
