@@ -12,6 +12,7 @@ import numpy as np
 from osgeo import gdal, ogr, osr
 from qgis.PyQt.QtCore import QCoreApplication
 from qgis.core import (
+    QgsCoordinateReferenceSystem,
     QgsProcessingAlgorithm,
     QgsProcessingContext,
     QgsProcessingException,
@@ -21,6 +22,7 @@ from qgis.core import (
     QgsGeometry,
     QgsPoint,
     QgsPointXY,
+    QgsProject,
     QgsRasterLayer,
     QgsVectorLayer,
     QgsWkbTypes,
@@ -134,9 +136,13 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
 
         # レイヤ名(レイヤパネルに表示される名前)で探し、なければファイルのパスとして扱う
         project = context.project()
+        # モデルは「プロジェクトの座標系」に変換するので、プロジェクトを開いていないときは設定ファイルの crs のプロジェクトを使う
+        if not project or not project.fileName():
+            project = QgsProject()
+            project.setCrs(QgsCoordinateReferenceSystem(config['crs']))
 
         def layer(name, label):
-            found = project.mapLayersByName(name) if project else []
+            found = project.mapLayersByName(name)
             if found:
                 return found[0]
             if not os.path.exists(path(name).split('|')[0]):
@@ -175,6 +181,7 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
             # 最初の値が使い回されるため、処理ごとにコンテクストを分ける
             step_context = QgsProcessingContext()
             step_context.copyThreadSafeSettings(context)
+            step_context.setProject(project)
             return processing.run(alg, params, context=step_context, feedback=feedback, is_child_algorithm=True)
 
         crs = config['crs']
