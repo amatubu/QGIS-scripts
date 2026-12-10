@@ -8,6 +8,8 @@ import subprocess
 import tomllib
 import zipfile
 import xml.etree.ElementTree as ET
+import numpy as np
+from osgeo import gdal, ogr, osr
 from qgis.PyQt.QtCore import QCoreApplication
 from qgis.core import (
     QgsProcessingAlgorithm,
@@ -21,8 +23,10 @@ from qgis.core import (
     QgsPointXY,
     QgsRasterLayer,
     QgsVectorLayer,
+    QgsWkbTypes,
 )
 import processing
+from scipy import ndimage
 
 
 # Excel ファイル(xlsx)の最初のシートから、数値セルの値を {セル番地: 値} の辞書で返す
@@ -96,7 +100,7 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
             'Excelで値を変えたら保存してから実行してください。<br><br>'
             '<b>【出力】</b><br>'
             'body.tif（Blender用に間引いた地形）、body_full.tif（間引く前）、params.json（使った設定値の一覧）と、'
-            '設定ファイルにある項目の Shapefile(lake、sea、pond、river、highway、ic、road、railway_black、railway_white、trail)<br>'
+            '設定ファイルにある項目の Shapefile(lake、sea、pond、river、highway、ic、road、railway_black、railway_white、trail、色分けの color_<値>)<br>'
             '道路・鉄道・散策路が重なるところは、高速道路 > IC > 道路 > 鉄道 > 散策路 の順に優先します(道路は IC と同じ色なので、IC と重なる部分も残します)。<br>'
             '設定ファイルに blender_app と blender_script を書くと、続けて Blender で厚みをつけ、パーツごとの STL を書き出します。'
             '[3mf] も書くと、パーツをまとめてフィラメントを割り当て、底面に出典表記を入れた Bambu Studio の 3MF も書き出します。<br>'
@@ -484,6 +488,73 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
         if 'trail' in config:
             feedback.setProgressText('散策路の処理')
             drape(road_area('trail', flat=False)[1], 'trail')
+
+        # 色分け: 土地の分類のラスタ(クラスの値)を、色ごとのポリゴン color_<値>.shp にする(Blender で地表の薄い皮のモディファイアにする)
+        #   クラスごとにぼかして一番強いクラスを選び直して境界をならし、小さな塊は周りに吸収し、道路・川などのまわりは色なしにする
+        #   ポリゴンは線をなめらかにし、模型の側面に色が出ないよう、切り抜き範囲から edge (mm)内側までにする
+        if 'color' in config:
+            feedback.setProgressText('色分けの処理')
+            run('gdal:warpreproject', {
+                'INPUT': path(config['color']['raster']),
+                'TARGET_CRS': crs,
+                'RESAMPLING': 0,
+                'TARGET_EXTENT': extent,
+                'OUTPUT': work('color_class.tif'),
+            })
+            src = gdal.Open(work('color_class.tif'))
+            transform, projection = src.GetGeoTransform(), src.GetProjection()
+            pixel = transform[1]
+            classes = src.ReadAsArray()
+            values = [c['value'] for c in config['color']['classes']]
+            sigma = value('color', 'smooth') / pixel
+            # 0 は classes に書いていないクラス(地形本体の色)、i は values[i - 1]
+            strength = [ndimage.gaussian_filter((~np.isin(classes, values)).astype(np.float32), sigma)]
+            strength += [ndimage.gaussian_filter((classes == v).astype(np.float32), sigma) for v in values]
+            index = gdal.GetDriverByName('MEM').Create('', classes.shape[1], classes.shape[0], 1, gdal.GDT_Byte)
+            index.SetGeoTransform(transform)
+            index.SetProjection(projection)
+            band = index.GetRasterBand(1)
+            band.WriteArray(np.argmax(strength, 0).astype(np.uint8))
+            sieve = value('color', 'sieve')
+            gdal.SieveFilter(band, None, band, round(sieve / pixel ** 2), 8)
+            keep_source = ogr.GetDriverByName('Memory').CreateDataSource('keep')
+            keep = keep_source.CreateLayer('keep', None, ogr.wkbPolygon)
+            for name in parts:
+                shapes = ogr.Open(out(f'{name}.shp'))
+                for f in shapes.GetLayer():
+                    feature = ogr.Feature(keep.GetLayerDefn())
+                    feature.SetGeometry(f.GetGeometryRef().Buffer(value('color', 'keep_out')))
+                    keep.CreateFeature(feature)
+            gdal.RasterizeLayer(index, [1], keep, burn_values=[0])
+            inner = QgsGeometry.unaryUnion([f.geometry() for f in QgsVectorLayer(clip, 'clip', 'ogr').getFeatures()])
+            # 地形は切り抜き範囲より Blender 用のセルの半分だけ内側までなので、そこから edge (mm)内側にする
+            inner = inner.buffer(-value('color', 'edge') / value('blender', 'export_scale') - config['dem']['blender_resolution'] / 2, 8)
+            labels = band.ReadAsArray()
+            for i, v in enumerate(values, 1):
+                mask = gdal.GetDriverByName('MEM').Create('', labels.shape[1], labels.shape[0], 1, gdal.GDT_Byte)
+                mask.SetGeoTransform(transform)
+                mask.GetRasterBand(1).WriteArray((labels == i).astype(np.uint8))
+                region_source = ogr.GetDriverByName('Memory').CreateDataSource('regions')
+                regions = region_source.CreateLayer('regions', None, ogr.wkbPolygon)
+                regions.CreateField(ogr.FieldDefn('value', ogr.OFTInteger))
+                gdal.Polygonize(mask.GetRasterBand(1), mask.GetRasterBand(1), regions, 0)
+                shp = ogr.GetDriverByName('ESRI Shapefile').CreateDataSource(out(f'color_{v}.shp'))
+                srs = osr.SpatialReference()
+                srs.ImportFromWkt(projection)
+                polygons = shp.CreateLayer(f'color_{v}', srs, ogr.wkbPolygon)
+                for f in regions:
+                    g = QgsGeometry.fromWkt(f.GetGeometryRef().ExportToWkt())
+                    g = g.simplify(pixel).smooth(3, 0.25).removeInteriorRings(sieve).makeValid().intersection(inner)
+                    for part in g.asGeometryCollection():
+                        if part.type() == QgsWkbTypes.PolygonGeometry and not part.isEmpty():
+                            feature = ogr.Feature(polygons.GetLayerDefn())
+                            feature.SetGeometry(ogr.CreateGeometryFromWkt(part.asWkt()))
+                            polygons.CreateFeature(feature)
+                feedback.pushInfo(f'色分け {v}: {polygons.GetFeatureCount()} 個')
+                shp = None
+            used['color.classes'] = config['color']['classes']
+            for key in ('top', 'depth', 'floor'):
+                value('color', key)
 
         # 7. 陸地削り(川・池・湖・海があるときだけ、その部分を削る)
         feedback.setProgressText('陸地削り')

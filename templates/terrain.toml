@@ -67,6 +67,21 @@ length = "=N27"
 layer = "trail_line"
 buffer = "=J48"
 
+# 色分け(省略可): 土地の分類のラスタ(クラスの値の整数)から、クラスごとに地表の薄い皮のモディファイアを作る
+#   classes に書いていないクラスは地形本体の色
+# [color]
+# raster = "landcover.tif"
+# smooth = 4           # 境界をならすぼかし(m)
+# sieve = 1000         # これより小さい塊(m²)は周りに吸収
+# keep_out = 4         # 道路・川などのまわりは色をつけない(m)
+# edge = 0.6           # 側面から内側に空ける幅(mm)
+# top = 0.3            # 皮の上(地表から、mm)
+# depth = 0.8          # 皮の下(地表から、mm)
+# floor = 0.5          # 皮の下の限度(底面から、mm)
+# classes = [
+#   { value = 1, name = "森", filament = 4 },
+# ]
+
 # Blender での厚みづけ・書き出しに使う値(params.json に書き出し、blender_scripts の terrain_batch.py が読む)
 [blender]
 height_scale = "=B12"     # 高さ強調(倍)
@@ -98,3 +113,7 @@ credit = """
 加工して作成
 """
 credit_filament = 3       # 出典表記のフィラメント番号
+# 側面に彫る文字(省略可。size は文字の高さ、x は外から見て側面の中央から右へ、z は底面から文字の中心まで。mm)
+# side_text = [
+#   { text = "Showa-Shinzan", side = "west", size = 7.5, x = 0, z = 5.5 },
+# ]
