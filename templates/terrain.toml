@@ -70,7 +70,9 @@ buffer = "=J48"
 # 色分け(省略可): 土地の分類のラスタ(クラスの値の整数)から、クラスごとに地表の薄い皮のモディファイアを作る
 #   classes に書いていないクラスは地形本体の色
 # [color]
-# raster = "landcover.tif"
+# raster = "landcover.tif"   # 土地の分類のラスタ。地質図などのポリゴンなら layer と field にする
+# layer = "geological_map"   # field の値が value のポリゴンをまとめる(smooth・sieve は使わない)
+# field = "SYMBOL"
 # smooth = 4           # 境界をならすぼかし(m)
 # sieve = 1000         # これより小さい塊(m²)は周りに吸収
 # keep_out = 4         # 道路・川などのまわりは色をつけない(m)
@@ -80,6 +82,7 @@ buffer = "=J48"
 # floor = 0.5          # 皮の下の限度(底面から、mm)
 # classes = [
 #   { value = 1, name = "森", filament = 4 },
+#   { value = ["Zb", "Zp"], name = "岩屑なだれ", filament = 5 },   # layer のとき
 # ]
 
 # Blender での厚みづけ・書き出しに使う値(params.json に書き出し、blender_scripts の terrain_batch.py が読む)
