@@ -109,6 +109,7 @@ buffer = "=J26"            # 一般道と同じ幅
 [road]
 layer = "road_line"
 buffer = "=J26"
+bridge = '"ftCode" = 2703'   # 省略可。橋の中心線を選ぶ式。橋を両端を結んだ高さまで上げ、下を地形まで埋める
 
 [trail]
 layer = "trail_line"

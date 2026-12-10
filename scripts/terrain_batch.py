@@ -14,6 +14,11 @@ from qgis.core import (
     QgsProcessingContext,
     QgsProcessingException,
     QgsProcessingParameterFile,
+    QgsExpression,
+    QgsFeatureRequest,
+    QgsGeometry,
+    QgsPoint,
+    QgsPointXY,
     QgsRasterLayer,
     QgsVectorLayer,
 )
@@ -422,9 +427,39 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
             })
             parts.append('ic')
 
+        # 橋: レーザー測量の地形には橋が写らず谷に落ちるので、橋の中心線の両端を直線で結んだ高さまで上げる
+        #   橋の下は Blender で道路の底面を地形まで下ろして埋める
+        def bridge_deck(name, lines, expression, buffer):
+            dem_layer = QgsRasterLayer(work('dem_sea0.tif'))
+            dem = dem_layer.dataProvider()
+            spans = []
+            for f in QgsVectorLayer(lines, 'lines', 'ogr').getFeatures(QgsFeatureRequest(QgsExpression(expression))):
+                for part in f.geometry().constParts():
+                    line = QgsGeometry(part.clone())
+                    ends = [dem.sample(QgsPointXY(part.startPoint()), 1)[0], dem.sample(QgsPointXY(part.endPoint()), 1)[0]]
+                    spans.append((line, line.length(), ends))
+            feedback.pushInfo(f'橋: {len(spans)} 本')
+            layer = QgsVectorLayer(out(f'{name}.shp'), name, 'ogr')
+            layer.startEditing()
+            for f in layer.getFeatures():
+                g = f.geometry()
+                for i, v in enumerate(list(g.vertices())):
+                    z = v.z()
+                    for line, length, (z0, z1) in spans:
+                        along = line.lineLocatePoint(QgsGeometry(v.clone()))
+                        if 0 < along < length and line.closestSegmentWithContext(QgsPointXY(v))[0] <= (buffer + 1) ** 2:
+                            z = max(z, z0 + (z1 - z0) * along / length)
+                    if z != v.z():
+                        g.moveVertex(QgsPoint(v.x(), v.y(), z), i)
+                layer.changeGeometry(f.id(), g)
+            layer.commitChanges()
+
         if 'road' in config:
             feedback.setProgressText('道路の処理')
-            drape(road_area('road', flat=False)[1], 'road')
+            lines, area = road_area('road', flat=False)
+            drape(area, 'road')
+            if 'bridge' in config['road']:
+                bridge_deck('road', lines, config['road']['bridge'], value('road', 'buffer'))
 
         # 道路は IC と同じ色で作るので削らず、鉄道・散策路からは IC の部分を除く
         if 'ic' in config:
