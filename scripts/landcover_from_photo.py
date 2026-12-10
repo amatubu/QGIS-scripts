@@ -14,6 +14,16 @@ from qgis.core import (
 )
 
 
+# クラスの名前と表示色(昭和新山で使ったフィラメントに近い色)
+CLASSES = (
+    ('濃い森', (63, 142, 67)),
+    ('明るい森', (190, 207, 0)),
+    ('赤茶の岩・土', (177, 85, 51)),
+    ('白っぽい岩・裸地', (214, 197, 160)),
+    ('草地・畑', (0, 174, 66)),
+)
+
+
 # sRGB(0〜255)を CIE L*a*b*(D65)にする
 def srgb_to_lab(rgb):
     c = rgb / 255
@@ -76,6 +86,8 @@ class LandcoverFromPhotoAlgorithm(QgsProcessingAlgorithm):
             '明るい森のうち緑で明るさが上位「草地の割合」に入るものを草地<br>'
             '最後に「吸収する塊の大きさ」より小さい塊を、いちばん近いほかのクラスにします。<br><br>'
             '<b>【留意事項】</b><br>'
+            '出力には色の表が入っているので、QGIS ではクラスの色で表示されます。レイヤ名には初期値から変えたしきい値が入ります。<br>'
+            'いくつかの値を見比べるときは、ツールを右クリックして「バッチプロセスとして実行」を使うと、まとめて作れます。<br>'
             '割合は範囲全体の明るさから決まるので、範囲で結果が変わります。模型の範囲に合わせて切り抜くのがおすすめです。'
             '初期値は昭和新山(地理院のシームレス空中写真、1 m)に合わせた値です。'
         )
@@ -149,13 +161,26 @@ class LandcoverFromPhotoAlgorithm(QgsProcessingAlgorithm):
             if small.any():
                 nearest = ndimage.distance_transform_edt(small, return_distances=False, return_indices=True)
                 classes[small] = classes[tuple(i[small] for i in nearest)]
-        for k, name in enumerate(('濃い森', '明るい森', '赤茶の岩・土', '白っぽい岩・裸地', '草地・畑')):
+        for k, (name, _) in enumerate(CLASSES):
             feedback.pushInfo(f'{k} {name}: {(classes == k).mean() * 100:.1f}%')
 
         output = self.parameterAsOutputLayer(parameters, self.OUTPUT, context)
         result = gdal.GetDriverByName('GTiff').Create(output, classes.shape[1], classes.shape[0], 1, gdal.GDT_Byte, ['COMPRESS=DEFLATE'])
         result.SetGeoTransform(source.GetGeoTransform())
         result.SetProjection(source.GetProjection())
-        result.GetRasterBand(1).WriteArray(classes)
+        band = result.GetRasterBand(1)
+        table = gdal.ColorTable()
+        for k, (name, rgb) in enumerate(CLASSES):
+            table.SetColorEntry(k, (*rgb, 255))
+        band.SetRasterColorTable(table)
+        band.SetCategoryNames([name for name, _ in CLASSES])
+        band.WriteArray(classes)
         result = None
+
+        # レイヤ名に初期値から変えたしきい値を入れる(見比べるときにどの値で作ったか分かるように)
+        changed = [f'{self.parameterDefinition(key).description().split(" (")[0]} {self.parameterAsDouble(parameters, key, context):g}'
+                   for key in (self.BLUR, self.SATURATION, self.DARK_SHARE, self.RED, self.WHITE, self.MEADOW_SHARE, self.SIEVE)
+                   if self.parameterAsDouble(parameters, key, context) != self.parameterDefinition(key).defaultValue()]
+        if context.willLoadLayerOnCompletion(output):
+            context.layerToLoadOnCompletionDetails(output).name = '土地の分類' + (' ' + '、'.join(changed) if changed else '')
         return {self.OUTPUT: output}
