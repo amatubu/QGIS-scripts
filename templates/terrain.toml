@@ -35,6 +35,7 @@ cut_depth = "=V36"
 layer = "river_original"
 buffer = "=B26"       # 拡幅(片側)。線のときは "=B29"
 cut_depth = "=B36"
+# surface = "dem"     # 試験中: 水面を削る前の地形に沿わせる(書かなければ輪郭の高さから平らに作る)
 
 [pond]
 layer = "pond_original"

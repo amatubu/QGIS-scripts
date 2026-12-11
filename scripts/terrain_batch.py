@@ -682,6 +682,16 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
             'TARGET_RESOLUTION': blender_resolution,
             'OUTPUT': out('body.tif'),
         })
+        # 川の水面を DEM に沿わせるときは、削る前の地形も同じ格子で書き出す(Blender で水面の高さに使う)
+        if 'river' in parts and config['river'].get('surface', 'outline') == 'dem':
+            run('gdal:warpreproject', {
+                'INPUT': dem_lake,
+                'RESAMPLING': 5,
+                'TARGET_EXTENT': extent,
+                'TARGET_RESOLUTION': blender_resolution,
+                'OUTPUT': out('surface.tif'),
+            })
+            used['river.surface'] = 'dem'
 
         # 使った設定値を書き出す(Blender側の処理でも使う)
         used['crs'] = crs
