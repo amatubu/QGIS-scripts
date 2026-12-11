@@ -216,6 +216,7 @@ credit_filament = 3          # 出典表記のフィラメント番号
 }
 ```
 
+- `[river]` に `line`(線の川のレイヤ)と `line_buffer`(線の拡幅、片側)を書くと、面(`layer`、`buffer` で拡幅)と線をそれぞれ広げてからまとめて、川にします(`layer` は省いてもよい)。
 - `[river]` に `surface = "dem"` と書くと(試験中)、削る前の地形を `surface.tif` として書き出し、Blender で川の水面をそれに沿わせます。水面・川底・削った地形が同じ格子の同じ DEM から決まるので、せきなどの段差があっても `cut_depth` を深くする必要がありません(`river_lower` < 削り深さ < `river_lower` + `river_extrude` であればよい)。書かなければ、今までどおり輪郭の高さから水面を作ります。
 - `terrain.toml` の `[lake]` `[river]` などの数値は、QGIS の処理で使った値の記録です(Blender 側では `lake.surface` だけを使います)。
 - `crs` は処理した座標系です。

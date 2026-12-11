@@ -412,14 +412,36 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
         # 5. 川
         if 'river' in config:
             feedback.setProgressText('川の処理')
+            river = config['river']
+            if 'line' in river:
+                # 線(line)と面(layer)があるときは、それぞれの幅(line_buffer・buffer)で広げてからまとめ、
+                #   川の処理には広げずに渡す
+                pieces = []
+                if 'layer' in river:
+                    pieces.append(run('native:buffer', {
+                        'INPUT': reproject(layer(river['layer'], '[river] layer'), 'river_area_src.shp'),
+                        'DISTANCE': value('river', 'buffer'),
+                        'SEGMENTS': 8,
+                        'OUTPUT': work('river_area_buffer.shp'),
+                    })['OUTPUT'])
+                pieces.append(run('native:buffer', {
+                    'INPUT': reproject(layer(river['line'], '[river] line'), 'river_line_src.shp'),
+                    'DISTANCE': value('river', 'line_buffer'),
+                    'SEGMENTS': 8,
+                    'OUTPUT': work('river_line_buffer.shp'),
+                })['OUTPUT'])
+                run('native:mergevectorlayers', {'LAYERS': pieces, 'CRS': crs, 'OUTPUT': work('river_merged.shp')})
+                river_source, river_buffer = work('river_merged.shp'), 0
+            else:
+                river_source, river_buffer = layer(river['layer'], '[river] layer'), value('river', 'buffer')
             run('native:dissolve', {
-                'INPUT': layer(config['river']['layer'], '[river] layer'),
+                'INPUT': river_source,
                 'SEPARATE_DISJOINT': True,
                 'OUTPUT': work('river_dissolved.shp'),
             })
             run('model:川の処理', {
                 '': work('river_dissolved.shp'),
-                '2': value('river', 'buffer'),
+                '2': river_buffer,
                 # 池と重なる部分も除く(陸地削りで池の高さと川の削りが両方かからないように)
                 '3': masks + ([out('pond.shp')] if 'pond' in parts else []),
                 '4': clip,
