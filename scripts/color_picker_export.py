@@ -2,6 +2,7 @@
 import base64
 import json
 import os
+import re
 import numpy as np
 from osgeo import gdal, ogr, osr
 from qgis.PyQt.QtCore import QCoreApplication
@@ -28,6 +29,11 @@ def srgb_to_lab(rgb):
     xyz = c @ m.T / np.array([0.95047, 1, 1.08883])
     f = np.where(xyz > 0.008856, np.cbrt(xyz), 7.787 * xyz + 16 / 116)
     return 116 * f[..., 1] - 16, 500 * (f[..., 0] - f[..., 1]), 200 * (f[..., 1] - f[..., 2])
+
+
+# 航空写真から土地の分類を作るツールのクラス名と、しきい値(パラメータの ID)と初期値
+LANDCOVER_NAMES = ['濃い森', '明るい森', '赤茶の岩・土', '白っぽい岩・裸地', '草地・畑']
+LANDCOVER_KEYS = {'BLUR': 4.0, 'SATURATION': 1.6, 'DARK_SHARE': 65.0, 'RED': 6.0, 'WHITE': 60.0, 'MEADOW_SHARE': 12.0, 'SIEVE': 400.0}
 
 
 # 配列を PNG か JPEG にして base64 の文字列にする
@@ -92,10 +98,13 @@ class ColorPickerExportAlgorithm(QgsProcessingAlgorithm):
             'なければ「クラス 番号」になります<br>'
             '・航空写真: RGB のラスタ。分類ごとの平均の色を、明るさを引き伸ばし彩度を上げた写真で求めます<br>'
             '・DEM: あれば陰影図を作ります<br>'
-            '・別パーツ: 道路や川など、色を別に決める部品のレイヤ。線は「線の幅」で太らせます。名前はレイヤ名です<br><br>'
+            '・別パーツ: 道路や川など、色を別に決める部品のレイヤ。線は「線の幅」で太らせます。名前はレイヤ名です。'
+            '重なるところは、模型と同じく道路などを川の上にします(名前に川・水・湖・池・海・river・water などが入るか、WA で始まるレイヤを水とみなします)<br><br>'
             '<b>【留意事項】</b><br>'
             '地質図などのポリゴンを使うときは、「ベクタのラスタ化」で分類のラスタにしてください。'
-            '画像は長い辺を「画像の大きさ」にして入れるので、ファイルは数百 KB です。'
+            '画像は長い辺を「画像の大きさ」にして入れるので、ファイルは数百 KB です。<br>'
+            '分類のラスタが「航空写真から土地の分類を作るツール」の出力(しきい値を記録するようになってから作ったもの)なら、ページでしきい値を動かして分類を試せます'
+            '(写真は分類のツールと同じものを、同じ範囲で入れてください)。'
         )
 
     # ツールの概要(ツールチップとして表示される)
@@ -134,6 +143,15 @@ class ColorPickerExportAlgorithm(QgsProcessingAlgorithm):
 
         source = gdal.Open(layer.source())
         names = source.GetRasterBand(1).GetCategoryNames() or []
+        # 航空写真から土地の分類を作るツールの出力(しきい値が記録されている)なら、しきい値を入れる(ページで動かして試せる)
+        #   カテゴリ名は QGIS が統計を書くときに消えることがあるので、そのときはツールのクラス名にする
+        meta = source.GetMetadata() or {}
+        landcover = None
+        if all(f'LANDCOVER_{key}' in meta for key in LANDCOVER_KEYS):
+            landcover = {'names': LANDCOVER_NAMES, 'defaults': LANDCOVER_KEYS,
+                         'params': {key: float(meta[f'LANDCOVER_{key}']) for key in LANDCOVER_KEYS}}
+            if not any(names):
+                names = LANDCOVER_NAMES
         data = warp(source, 'mode', 255)
         classes = data.GetRasterBand(1).ReadAsArray().astype(np.uint8)
         values = [int(v) for v in np.unique(classes) if v < 200]
@@ -150,8 +168,11 @@ class ColorPickerExportAlgorithm(QgsProcessingAlgorithm):
         enhanced = np.clip(gray + (enhanced - gray) * 1.6, 0, 1) * 255
         feedback.setProgress(40)
 
-        # 別パーツを 200 から順に焼きこむ
+        # 別パーツを 200 から順に焼きこむ(後のものが上になる)
+        #   模型では道路が川の上を渡るので、名前が水らしいもの(川・湖・池・水域・WA など)を先に、それ以外を後に焼く
         parts = []
+        layers = self.parameterAsLayerList(parameters, self.PARTS, context)
+        layers.sort(key=lambda part: not re.search(r'川|河|水|湖|池|海|river|water|lake|pond|sea|^WA', part.name(), re.IGNORECASE))
         line_width = self.parameterAsDouble(parameters, self.LINE_WIDTH, context)
         target = gdal.GetDriverByName('MEM').Create('', width, height, 1, gdal.GDT_Byte)
         target.SetGeoTransform([bounds[0], scale, 0, bounds[3], 0, -scale])
@@ -159,7 +180,7 @@ class ColorPickerExportAlgorithm(QgsProcessingAlgorithm):
         target.GetRasterBand(1).WriteArray(classes)
         srs = osr.SpatialReference()
         srs.ImportFromWkt(crs)
-        for value, part in enumerate(self.parameterAsLayerList(parameters, self.PARTS, context), 200):
+        for value, part in enumerate(layers, 200):
             transform = QgsCoordinateTransform(part.crs(), layer.crs(), context.transformContext())
             mem = ogr.GetDriverByName('Memory').CreateDataSource('')
             out = mem.CreateLayer('part', srs)
@@ -204,7 +225,7 @@ class ColorPickerExportAlgorithm(QgsProcessingAlgorithm):
         bundle = {
             'title': self.parameterAsString(parameters, self.TITLE, context) or os.path.splitext(os.path.basename(output))[0],
             'width': width, 'height': height, 'pixel': round(scale, 2),
-            'classes': result, 'parts': parts,
+            'classes': result, 'parts': parts, 'landcover': landcover,
             'cls': encode(classes, 'PNG'),
             'photo': encode(np.clip(rgb, 0, 255).astype(np.uint8), 'JPEG'),
             'enh': encode(enhanced.astype(np.uint8), 'JPEG'),

@@ -1,5 +1,7 @@
 # 必要なモジュールのインポート
+import os
 import numpy as np
+import processing
 from osgeo import gdal
 from scipy import ndimage
 from qgis.PyQt.QtCore import QCoreApplication
@@ -11,6 +13,12 @@ from qgis.core import (
     QgsProcessingParameterExtent,
     QgsProcessingParameterNumber,
     QgsProcessingParameterRasterDestination,
+    QgsProcessingParameterFileDestination,
+    QgsProcessingParameterMultipleLayers,
+    QgsProcessingParameterString,
+    QgsProcessingParameterDefinition,
+    QgsProcessingUtils,
+    QgsRasterLayer,
 )
 
 
@@ -47,6 +55,14 @@ class LandcoverFromPhotoAlgorithm(QgsProcessingAlgorithm):
     MEADOW_SHARE = 'MEADOW_SHARE'
     SIEVE = 'SIEVE'
     OUTPUT = 'OUTPUT'
+    PICKER = 'PICKER'
+    DEM = 'DEM'
+    PARTS = 'PARTS'
+    LINE_WIDTH = 'LINE_WIDTH'
+    SIZE = 'SIZE'
+    TITLE = 'TITLE'
+    PHOTO_RES = 'PHOTO_RES'
+    PHOTO_OUT = 'PHOTO_OUT'
 
     # 多言語対応
     def tr(self, string):
@@ -86,8 +102,17 @@ class LandcoverFromPhotoAlgorithm(QgsProcessingAlgorithm):
             '明るい森のうち緑で明るさが上位「草地の割合」に入るものを草地<br>'
             '最後に「吸収する塊の大きさ」より小さい塊を、いちばん近いほかのクラスにします。<br><br>'
             '<b>【留意事項】</b><br>'
+            '使ったしきい値はラスタに記録され、「色えらび用のファイルを書き出すツール」で書き出すと、ブラウザの色えらびのページでしきい値を動かして試せます。<br>'
             '出力には色の表が入っているので、QGIS ではクラスの色で表示されます。レイヤ名には初期値から変えたしきい値が入ります。<br>'
             'いくつかの値を見比べるときは、ツールを右クリックして「バッチプロセスとして実行」を使うと、まとめて作れます。<br>'
+            '<b>【地理院地図などの XYZ・WMS のレイヤ】</b><br>'
+            '航空写真が XYZ タイルや WMS のレイヤのときは、まず範囲の部分を「地図をラスタに変換」で「写真の解像度」の GeoTIFF にしてから分けます'
+            '(範囲の指定が必要です。タイルを読むので時間がかかります)。'
+            '「切り出した写真」を指定するとその GeoTIFF を保存するので、2回目からはそれを航空写真に使えば速くなります。<br><br>'
+            '<b>【色えらび用のファイル】</b><br>'
+            '「色えらび用のファイル」を指定すると、続けて「色えらび用のファイルを書き出すツール」を流し、'
+            'ブラウザの色えらびのページで開く JSON も作ります(DEM・別パーツ・線の幅・画像の大きさ・名前は、その JSON のための入力です)。'
+            'ページでしきい値を動かして決めたら、その値でこのツールをもう一度流して分類を作ります(そのときは色えらび用のファイルを空にしてよい)。<br>'
             '割合は範囲全体の明るさから決まるので、範囲で結果が変わります。模型の範囲に合わせて切り抜くのがおすすめです。'
             '初期値は昭和新山(地理院のシームレス空中写真、1 m)に合わせた値です。'
         )
@@ -114,10 +139,48 @@ class LandcoverFromPhotoAlgorithm(QgsProcessingAlgorithm):
                 defaultValue=default, minValue=0.0 if key != self.RED else -100.0,
                 **({'maxValue': max_value} if max_value else {})))
         self.addParameter(QgsProcessingParameterRasterDestination(self.OUTPUT, self.tr('土地の分類')))
+        # XYZ・WMS の写真を切り出すときの解像度と、切り出した写真の保存先(任意)
+        resolution = QgsProcessingParameterNumber(self.PHOTO_RES, self.tr('写真の解像度 (m)(XYZ・WMS のとき)'),
+                                                  type=QgsProcessingParameterNumber.Double, defaultValue=1.0, minValue=0.1)
+        resolution.setFlags(resolution.flags() | QgsProcessingParameterDefinition.FlagAdvanced)
+        self.addParameter(resolution)
+        self.addParameter(QgsProcessingParameterRasterDestination(
+            self.PHOTO_OUT, self.tr('切り出した写真(XYZ・WMS のとき、保存するなら)'), optional=True, createByDefault=False))
+        # 色えらび用のファイル(任意)と、そのための入力(詳細パラメータ)
+        self.addParameter(QgsProcessingParameterFileDestination(
+            self.PICKER, self.tr('色えらび用のファイル(作るときだけ)'), 'JSON (*.json)', optional=True, createByDefault=False))
+        extra = [
+            QgsProcessingParameterRasterLayer(self.DEM, self.tr('色えらび: DEM(陰影用)'), optional=True),
+            QgsProcessingParameterMultipleLayers(self.PARTS, self.tr('色えらび: 別パーツ(道路・川など)'), QgsProcessing.TypeVectorAnyGeometry, optional=True),
+            QgsProcessingParameterNumber(self.LINE_WIDTH, self.tr('色えらび: 線の幅 (m)'), type=QgsProcessingParameterNumber.Double, defaultValue=20.0, minValue=0.0),
+            QgsProcessingParameterNumber(self.SIZE, self.tr('色えらび: 画像の大きさ (px)'), defaultValue=600, minValue=100, maxValue=2000),
+            QgsProcessingParameterString(self.TITLE, self.tr('色えらび: 名前(ページに表示)'), optional=True),
+        ]
+        for parameter in extra:
+            parameter.setFlags(parameter.flags() | QgsProcessingParameterDefinition.FlagAdvanced)
+            self.addParameter(parameter)
 
     # 処理アルゴリズムの定義
     def processAlgorithm(self, parameters, context, feedback):
         photo = self.parameterAsRasterLayer(parameters, self.INPUT, context)
+        photo_out = None
+        # XYZ・WMS などファイルでない写真は、範囲を GeoTIFF にしてから使う
+        if photo.providerType() != 'gdal' or photo.source().startswith(('wms:', 'type=xyz')):
+            if not parameters.get(self.EXTENT):
+                raise QgsProcessingException('航空写真が XYZ・WMS のレイヤのときは、範囲を指定してください。')
+            feedback.pushInfo('写真のレイヤを範囲で GeoTIFF にします(タイルを読むので時間がかかります)')
+            photo_out = (self.parameterAsOutputLayer(parameters, self.PHOTO_OUT, context) if parameters.get(self.PHOTO_OUT)
+                         else QgsProcessingUtils.generateTempFilename('photo.tif'))
+            processing.run('native:rasterize', {
+                'EXTENT': parameters[self.EXTENT],
+                'EXTENT_BUFFER': 0,
+                'TILE_SIZE': 1024,
+                'MAP_UNITS_PER_PIXEL': self.parameterAsDouble(parameters, self.PHOTO_RES, context),
+                'MAKE_BACKGROUND_TRANSPARENT': False,
+                'LAYERS': [photo],
+                'OUTPUT': photo_out,
+            }, context=context, feedback=feedback, is_child_algorithm=True)
+            photo = QgsRasterLayer(photo_out, '写真')
         if photo.bandCount() < 3:
             raise QgsProcessingException('航空写真は RGB の3バンドのラスタにしてください。')
         source = gdal.Open(photo.source())
@@ -175,6 +238,9 @@ class LandcoverFromPhotoAlgorithm(QgsProcessingAlgorithm):
         band.SetRasterColorTable(table)
         band.SetCategoryNames([name for name, _ in CLASSES])
         band.WriteArray(classes)
+        # 使ったしきい値を記録する(色えらび用のファイルを書き出すツールが読み、ブラウザのページで調整の初期値にする)
+        result.SetMetadata({f'LANDCOVER_{key}': f'{self.parameterAsDouble(parameters, key, context):g}'
+                            for key in (self.BLUR, self.SATURATION, self.DARK_SHARE, self.RED, self.WHITE, self.MEADOW_SHARE, self.SIEVE)})
         result = None
 
         # レイヤ名に初期値から変えたしきい値を入れる(見比べるときにどの値で作ったか分かるように)
@@ -183,4 +249,22 @@ class LandcoverFromPhotoAlgorithm(QgsProcessingAlgorithm):
                    if self.parameterAsDouble(parameters, key, context) != self.parameterDefinition(key).defaultValue()]
         if context.willLoadLayerOnCompletion(output):
             context.layerToLoadOnCompletionDetails(output).name = '土地の分類' + (' ' + '、'.join(changed) if changed else '')
-        return {self.OUTPUT: output}
+
+        # 色えらび用のファイルも作る(色えらび用のファイルを書き出すツールを、同じ写真・範囲で流す)
+        picker = self.parameterAsFileOutput(parameters, self.PICKER, context)
+        results = {self.OUTPUT: output, **({self.PHOTO_OUT: photo_out} if photo_out and parameters.get(self.PHOTO_OUT) else {})}
+        if not picker:
+            return results
+        feedback.pushInfo('色えらび用のファイルを書き出します')
+        processing.run('script:colorpickerexport', {
+            'CLASSES': output,
+            'PHOTO': photo.source(),
+            'DEM': parameters.get(self.DEM),
+            'PARTS': parameters.get(self.PARTS),
+            'LINE_WIDTH': self.parameterAsDouble(parameters, self.LINE_WIDTH, context),
+            'EXTENT': parameters.get(self.EXTENT),
+            'SIZE': self.parameterAsInt(parameters, self.SIZE, context),
+            'TITLE': self.parameterAsString(parameters, self.TITLE, context) or os.path.splitext(os.path.basename(picker))[0],
+            'OUTPUT': picker,
+        }, context=context, feedback=feedback, is_child_algorithm=True)
+        return {**results, self.PICKER: picker}
