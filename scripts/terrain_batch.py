@@ -102,7 +102,8 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
             'Excelで値を変えたら保存してから実行してください。<br><br>'
             '<b>【出力】</b><br>'
             'body.tif（Blender用に間引いた地形）、body_full.tif（間引く前）、params.json（使った設定値の一覧）と、'
-            '設定ファイルにある項目の Shapefile(lake、sea、pond、river、highway、ic、road、railway_black、railway_white、trail、色分けの color_<番号>)<br>'
+            '設定ファイルにある項目の Shapefile(lake、sea、dam、pond、river、highway、ic、road、railway_black、railway_white、trail、色分けの color_<番号>)<br>'
+            'ダムは川・池より優先し、ダムの部分は川・池から除きます。<br>'
             '道路・鉄道・散策路が重なるところは、高速道路 > IC > 道路 > 鉄道 > 散策路 の順に優先します(道路は IC と同じ色なので、IC と重なる部分も残します)。<br>'
             '設定ファイルに blender_app と blender_script を書くと、続けて Blender で厚みをつけ、パーツごとの STL を書き出します。'
             '[3mf] も書くと、パーツをまとめてフィラメントを割り当て、底面に出典表記を入れた Bambu Studio の 3MF も書き出します。<br>'
@@ -311,6 +312,83 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
                 'OUTPUT': work('no_mask.shp'),
             })
             masks.append(work('no_mask.shp'))
+
+        # ダム(川・池より先に作り、川・池から除く)
+        #   面(area)はそのまま、線(line)は面と重ならないものを幅 buffer (片側)のポリゴンにし、つながったものごとに
+        #   下の地面(DEM のピクセルにかかるところ)のいちばん高い標高を Z にする。Blender で上に押し出し、底を地形まで下ろす
+        if 'dam' in config:
+            feedback.setProgressText('ダムの処理')
+            dam = config['dam']
+            pieces = []
+
+            def dam_source(key, name):
+                source = reproject(layer(dam[key], f'[dam] {key}'), f'dam_{name}_src.shp')
+                if f'{key}_filter' in dam:
+                    source = run('native:extractbyexpression', {
+                        'INPUT': source,
+                        'EXPRESSION': dam[f'{key}_filter'],
+                        'OUTPUT': work(f'dam_{name}.shp'),
+                    })['OUTPUT']
+                return source
+
+            if 'area' in dam:
+                pieces.append(dam_source('area', 'area'))
+            if 'line' in dam:
+                lines = dam_source('line', 'line')
+                if pieces:
+                    lines = run('native:extractbylocation', {
+                        'INPUT': lines,
+                        'PREDICATE': [2],
+                        'INTERSECT': pieces[0],
+                        'OUTPUT': work('dam_line_outside.shp'),
+                    })['OUTPUT']
+                pieces.append(run('native:buffer', {
+                    'INPUT': lines,
+                    'DISTANCE': value('dam', 'buffer'),
+                    'END_CAP_STYLE': 1,
+                    'JOIN_STYLE': 1,
+                    'MITER_LIMIT': 2,
+                    'SEGMENTS': 8,
+                    'OUTPUT': work('dam_line_buffer.shp'),
+                })['OUTPUT'])
+            run('native:mergevectorlayers', {'LAYERS': pieces, 'CRS': crs, 'OUTPUT': work('dam_merged.shp')})
+            run('native:dissolve', {'INPUT': work('dam_merged.shp'), 'SEPARATE_DISJOINT': True, 'OUTPUT': work('dam_dissolved.shp')})
+            run('native:clip', {'INPUT': work('dam_dissolved.shp'), 'OVERLAY': clip, 'OUTPUT': work('dam_clip.shp')})
+
+            dem_ds = gdal.Open(work('dem_sea0.tif'))
+            heights = dem_ds.GetRasterBand(1).ReadAsArray()
+            mask = gdal.GetDriverByName('MEM').Create('', dem_ds.RasterXSize, dem_ds.RasterYSize, 1, gdal.GDT_Byte)
+            mask.SetGeoTransform(dem_ds.GetGeoTransform())
+            mask.SetProjection(dem_ds.GetProjection())
+            source = ogr.Open(work('dam_clip.shp'))
+            srs = osr.SpatialReference()
+            srs.SetFromUserInput(crs)
+            shp = ogr.GetDriverByName('ESRI Shapefile').CreateDataSource(out('dam.shp'))
+            dams = shp.CreateLayer('dam', srs, ogr.wkbPolygon25D)
+            for f in source.GetLayer():
+                one = ogr.GetDriverByName('Memory').CreateDataSource('')
+                one_layer = one.CreateLayer('one', srs)
+                feature = ogr.Feature(one_layer.GetLayerDefn())
+                feature.SetGeometry(f.GetGeometryRef())
+                one_layer.CreateFeature(feature)
+                band = mask.GetRasterBand(1)
+                band.Fill(0)
+                gdal.RasterizeLayer(mask, [1], one_layer, burn_values=[1], options=['ALL_TOUCHED=TRUE'])
+                top = float(heights[band.ReadAsArray() == 1].max())
+                for part in ogr.ForceToMultiPolygon(f.GetGeometryRef()):
+                    g = part.Clone()
+                    g.Set3D(True)
+                    for r in range(g.GetGeometryCount()):
+                        ring = g.GetGeometryRef(r)
+                        for i in range(ring.GetPointCount()):
+                            ring.SetPoint(i, ring.GetX(i), ring.GetY(i), top)
+                    feature = ogr.Feature(dams.GetLayerDefn())
+                    feature.SetGeometry(g)
+                    dams.CreateFeature(feature)
+            feedback.pushInfo(f'ダム: {dams.GetFeatureCount()} 個')
+            shp = source = None
+            masks.append(work('dam_clip.shp'))
+            parts.append('dam')
 
         # 4. 池
         if 'pond' in config:

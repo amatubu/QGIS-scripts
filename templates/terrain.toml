@@ -41,6 +41,13 @@ layer = "pond_original"
 buffer = "=F26"
 cut_depth = "=F36"
 
+# [dam]
+# line = "bvmap.gpkg|layername=structurel"     # ダムの線。地理院ベクトルタイルの水部構造物線
+# line_filter = '"ftCode" IN (5501, 5514)'     # 5501 ダム、5514 せき
+# area = "bvmap.gpkg|layername=structurea"     # ダムの面(あれば)。面と重なる線は省く
+# area_filter = '"ftCode" = 5401'
+# buffer = 3.2          # 線の拡幅(片側、m)
+
 [highway]
 layer = "highway_line"
 buffer = "=J31"
@@ -104,6 +111,7 @@ lake_lower = "=B45"
 sea_extrude = "=B42"      # 海は川と同じ値
 sea_lower = "=B45"
 highway_extrude = "=J42"  # 地表から上に乗せる厚み
+# dam_extrude = 3.2        # ダムを下の地面のいちばん高いところから上に出す高さ
 road_extrude = "=J36"
 railway_extrude = "=N36"
 trail_extrude = "=J53"
