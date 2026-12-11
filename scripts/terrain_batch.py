@@ -704,17 +704,34 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
             'TARGET_RESOLUTION': blender_resolution,
             'OUTPUT': out('body.tif'),
         })
-        # 川の水面を DEM に沿わせるときは、削る前の地形も同じ格子で書き出す(Blender で水面の高さに使う)
-        #   海などの値のないところは 0 にしたもの(値のないところがあると Blender で読み込めない)
-        if 'river' in parts and config['river'].get('surface', 'outline') == 'dem':
-            run('gdal:warpreproject', {
-                'INPUT': work('dem_sea0.tif'),
-                'RESAMPLING': 5,
-                'TARGET_EXTENT': extent,
-                'TARGET_RESOLUTION': blender_resolution,
-                'OUTPUT': out('surface.tif'),
-            })
-            used['river.surface'] = 'dem'
+        # 川の水面(標準は "dem"): 削る前の地形から river_lower だけ下げた高さに沿わせる。
+        #   "outline" はこれまでのやり方(輪郭の高さから面を張る)。
+        #   dem は、削った底より上に水面があり(river_lower < 削り深さ)、厚みが底まで届く
+        #   (削り深さ < river_lower + river_extrude)ときだけ使える。合わないときは outline にする。
+        if 'river' in parts:
+            mode = config['river'].get('surface', 'dem')
+            if mode not in ('dem', 'outline'):
+                raise QgsProcessingException(f'[river] surface は "dem" か "outline" にしてください({mode})。')
+            blender = config.get('blender', {})
+            if mode == 'dem' and all(k in blender for k in ('height_scale', 'river_lower', 'river_extrude')):
+                cut = value('river', 'cut_depth') * value('blender', 'height_scale')   # 高さ強調後の削り深さ
+                lower, extrude = value('blender', 'river_lower'), value('blender', 'river_extrude')
+                if not lower < cut < lower + extrude:
+                    feedback.pushWarning(
+                        f'[river] surface = "dem" は使えないので "outline" にします。削り深さ(高さ強調後 {cut:g})が '
+                        f'river_lower({lower:g})より深く、river_lower + river_extrude({lower + extrude:g})より浅い必要があります。')
+                    mode = 'outline'
+            # 削る前の地形も同じ格子で書き出す(Blender で水面の高さに使う)
+            #   海などの値のないところは 0 にしたもの(値のないところがあると Blender で読み込めない)
+            if mode == 'dem':
+                run('gdal:warpreproject', {
+                    'INPUT': work('dem_sea0.tif'),
+                    'RESAMPLING': 5,
+                    'TARGET_EXTENT': extent,
+                    'TARGET_RESOLUTION': blender_resolution,
+                    'OUTPUT': out('surface.tif'),
+                })
+            used['river.surface'] = mode
 
         # 使った設定値を書き出す(Blender側の処理でも使う)
         used['crs'] = crs

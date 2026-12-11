@@ -86,7 +86,7 @@ cut_depth = "=V36"
 layer = "river_original"
 buffer = "=B26"              # 拡幅(片側)
 cut_depth = "=B36"
-# surface = "dem"            # 試験中。下の説明を参照
+# surface = "outline"        # 水面の作り方。書かなければ "dem"。下の説明を参照
 
 [pond]
 layer = "pond_original"
@@ -217,7 +217,7 @@ credit_filament = 3          # 出典表記のフィラメント番号
 ```
 
 - `[river]` に `line`(線の川のレイヤ)と `line_buffer`(線の拡幅、片側)を書くと、面(`layer`、`buffer` で拡幅)と線をそれぞれ広げてからまとめて、川にします(`layer` は省いてもよい)。
-- `[river]` に `surface = "dem"` と書くと(試験中)、削る前の地形を `surface.tif` として書き出し、Blender で川の水面をそれに沿わせます。水面・川底・削った地形が同じ格子の同じ DEM から決まるので、せきなどの段差があっても `cut_depth` を深くする必要がありません(`river_lower` < 削り深さ < `river_lower` + `river_extrude` であればよい)。書かなければ、今までどおり輪郭の高さから水面を作ります。
+- 川の水面は、標準(`[river] surface` を書かないか `"dem"`)では、削る前の地形を `surface.tif` として書き出し、Blender で川の水面をそれに沿わせます(`river_lower` だけ下げ、厚みは `river_extrude`)。水面・川底・削った地形が同じ格子の同じ DEM から決まるので、せきなどの段差があっても `cut_depth` を深くする必要がありません。使えるのは `river_lower` < 削り深さ(高さ強調後) < `river_lower` + `river_extrude` のときで、合わないときはログに警告を出して `"outline"` にします。`surface = "outline"` と書くと、これまでどおり輪郭の高さから水面を作ります。川が薄いと地形の色が透けて薄い色に見えるので、`river_extrude` はどちらのやり方でもある程度の厚みにします。
 - `terrain.toml` の `[lake]` `[river]` などの数値は、QGIS の処理で使った値の記録です(Blender 側では `lake.surface` だけを使います)。
 - `crs` は処理した座標系です。
 - `parts` は出力したパーツ(Shapefile)の名前で、Blender 側はこれを読み込みます。

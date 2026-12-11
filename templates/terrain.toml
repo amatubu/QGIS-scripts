@@ -37,7 +37,7 @@ buffer = "=B26"       # 拡幅(片側)。線のときは "=B29"
 # line = "river_line"   # 線の川も使うとき。面(layer)と線をそれぞれ広げてからまとめる(layer は省いてもよい)
 # line_buffer = "=B29"  # 線の拡幅(片側)
 cut_depth = "=B36"
-# surface = "dem"     # 試験中: 水面を削る前の地形に沿わせる(書かなければ輪郭の高さから平らに作る)
+# surface = "outline" # 水面の作り方。書かなければ "dem"(削る前の地形に沿わせる)。"outline" はこれまでのやり方
 
 [pond]
 layer = "pond_original"
