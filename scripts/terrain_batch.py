@@ -573,6 +573,9 @@ class TerrainBatchAlgorithm(QgsProcessingAlgorithm):
             used['color.classes'] = classes
             for key in ('top', 'depth', 'floor'):
                 value('color', key)
+            if any('contour' in c for c in classes):
+                value('color', 'layer_height')
+                value('color', 'first_layer')
 
         # 7. 陸地削り(川・池・湖・海があるときだけ、その部分を削る)
         feedback.setProgressText('陸地削り')

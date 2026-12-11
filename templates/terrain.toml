@@ -84,7 +84,12 @@ buffer = "=J48"
 # classes = [
 #   { value = 1, name = "森", filament = 4 },
 #   { value = ["Zb", "Zp"], name = "岩屑なだれ", filament = 5 },   # layer のとき
+#   { value = "main", name = "主曲線", filament = 3, contour = 10, skip = 50, layers = 2 },   # 等高線のポリゴンのとき
 # ]
+#   contour (m)を書いたクラスは、皮ではなく、contour ごとの標高(skip の倍数を除く)に layers 層の厚みの板を置き、
+#   ポリゴンの形に切り抜く。板は次の積層ピッチと1層目の厚みから決まる層の境目にそろうので、色の切り替えがその層だけになる
+# layer_height = "=B18"  # 積層ピッチ(mm)。contour を使うときだけ
+# first_layer = 0.2      # 1層目の厚み(mm)。contour を使うときだけ
 
 # Blender での厚みづけ・書き出しに使う値(params.json に書き出し、blender_scripts の terrain_batch.py が読む)
 [blender]
