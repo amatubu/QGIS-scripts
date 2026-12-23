@@ -381,6 +381,16 @@ QGIS に入っている Python を、PyQGIS が使える設定で動かします
 tools/qgis_python.sh test.py
 ```
 
+## ライセンス
+
+Copyright (C) 2026 Naoki IIMURA
+
+GNU General Public License v3.0 以降(GPL-3.0-or-later)で公開しています。全文は [LICENSE](LICENSE) にあります。
+
+このツールで作ったデータや模型(GeoTIFF・Shapefile・STL・3MF・印刷したものなど)には、このライセンスは及びません。元にした地図データや航空写真は、それぞれの提供元の利用条件に従ってください。
+
+`tools/color_picker.html` の見本の出典:[地理院地図](https://maps.gsi.go.jp/)(写真タイル・ベクトルタイル)、基盤地図情報(数値標高モデル5mメッシュ・基本項目)(いずれも国土地理院)を加工して作成。
+
 ## TODO
 
 - サイズ計算用の Excel に、次のツールのしきい値の欄を足す(縮尺や模型で出せる最小の幅で変わるため。かっこの中は磐梯山・駒ヶ岳で使った初期値)

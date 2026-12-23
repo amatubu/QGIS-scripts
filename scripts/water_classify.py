@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Naoki IIMURA
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 # 必要なモジュールのインポート
 from qgis.PyQt.QtCore import QCoreApplication, QMetaType
 from qgis.PyQt.QtGui import QColor

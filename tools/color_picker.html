@@ -1,4 +1,8 @@
 <!DOCTYPE html>
+<!--
+SPDX-FileCopyrightText: 2026 Naoki IIMURA
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
 <html lang="ja">
 <head>
 <meta charset="utf-8">
@@ -441,7 +445,7 @@ async function openBundle(bundle, remember) {
     if (old) D.classes.forEach((c, k) => pick[c.value] = old[k]); else autoFill();
   }
   $('title').textContent = D.title + 'の色えらび';
-  $('lead').textContent = `${D.width}×${D.height} px(1 px ${D.pixel} m)の範囲を${D.classes.length}つに分類したファイルです。` + (bundle === SAMPLE ? 'いまは見本の昭和新山を表示しています。' : '');
+  $('lead').textContent = `${D.width}×${D.height} px(1 px ${D.pixel} m)の範囲を${D.classes.length}つに分類したファイルです。` + (bundle === SAMPLE ? 'いまは見本の昭和新山を表示しています。見本の出典:地理院地図(写真タイル・ベクトルタイル)、基盤地図情報(数値標高モデル5mメッシュ・基本項目)(いずれも国土地理院)を加工して作成。' : '');
   if (remember && !save('cp-last', bundle)) try { localStorage.removeItem('cp-last'); } catch {}
   renderLegend(); draw();
   initLc(load('cp-lc:' + key, null));
