@@ -373,6 +373,14 @@ credit_filament = 3          # 出典表記のフィラメント番号
 
 `manhattan_hole_splitter.py` と `hole_aware_dissolve.py` の出力に高さ(Z)が付いていると、BlenderGIS での読み込み時に面が乱れることがあります。その場合は「Separate objects」を有効にして読み込み、Blender で結合(Cmd-J)します。
 
+## 開発用: 画面なしで PyQGIS を動かす (tools/qgis_python.sh)
+
+QGIS に入っている Python を、PyQGIS が使える設定で動かします(macOS 用)。ツールを画面なしで試すときに使います。QGIS が `/Applications/QGIS.app` 以外にあるときは、環境変数 `QGIS_APP` で指定します。
+
+```bash
+tools/qgis_python.sh test.py
+```
+
 ## TODO
 
 - サイズ計算用の Excel に、次のツールのしきい値の欄を足す(縮尺や模型で出せる最小の幅で変わるため。かっこの中は磐梯山・駒ヶ岳で使った初期値)
